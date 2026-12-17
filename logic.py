@@ -58,8 +58,9 @@ def _is_pending_notification(item, existing):
     notified, was_free = existing
     if not notified:
         return True
-    # 예정 상태로 이미 알림이 나갔던 게임이 이제 무료 진행 중으로 바뀌면 다시 알린다.
-    return bool(item.get("is_free_period")) and not was_free
+    # Epic에서 예정 상태로 이미 알림이 나갔던 게임이 이제 무료 진행 중으로 바뀌면 다시 알린다.
+    # 다른 스토어는 가격 0 항목의 is_free_period가 달라질 수 있어 이 규칙을 적용하지 않는다.
+    return item.get("platform") == "epic" and bool(item.get("is_free_period")) and not was_free
 
 
 def _split_source_payload(results):
