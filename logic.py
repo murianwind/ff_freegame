@@ -40,6 +40,28 @@ def _enabled_sources():
     return enabled
 
 
+def _is_free_now(item, source):
+    if source == "epic":
+        # Epic은 공개 전(예정) 항목이나 Mystery Game 같은 자리표시 항목의 가격을 0으로
+        # 내려주므로, 가격이 아니라 "지금 진행 중인 무료 프로모션"인지만 본다.
+        return bool(item.get("is_free_period"))
+    return bool(item.get("is_free_period")) or float(item.get("current_price") or 0) == 0
+
+
+def _is_pending_notification(item, existing):
+    """아직 사용자에게 알려야 하는 게임인지 판정한다.
+
+    existing: DB에 저장된 (notified, is_free_period) 또는 None(처음 보는 게임).
+    """
+    if existing is None:
+        return True
+    notified, was_free = existing
+    if not notified:
+        return True
+    # 예정 상태로 이미 알림이 나갔던 게임이 이제 무료 진행 중으로 바뀌면 다시 알린다.
+    return bool(item.get("is_free_period")) and not was_free
+
+
 def _split_source_payload(results):
     grouped = {source: [] for source in SOURCE_LABELS}
     for source, items in (results or {}).items():
@@ -47,8 +69,7 @@ def _split_source_payload(results):
         if normalized_source not in grouped:
             continue
         for item in items or []:
-            is_free = bool(item.get("is_free_period")) or float(item.get("current_price") or 0) == 0
-            if not is_free:
+            if not _is_free_now(item, normalized_source):
                 continue
             if str(item.get("platform") or "") not in ["", normalized_source]:
                 continue
@@ -271,28 +292,19 @@ class Logic(PluginModuleBase):
                 for source, items in grouped.items():
                     if source not in enabled_sources:
                         continue
-                    existing_notified = {
-                        row[0]: bool(row[1])
+                    existing = {
+                        row[0]: (bool(row[1]), bool(row[2]))
                         for row in F.db.session.query(
-                            ModelFreeGameItem.external_id, ModelFreeGameItem.notified
+                            ModelFreeGameItem.external_id,
+                            ModelFreeGameItem.notified,
+                            ModelFreeGameItem.is_free_period,
                         )
                         .filter_by(platform=source)
                         .all()
                     }
-                    if source == "epic":
-                        # 진단용: external_id가 매일 안정적으로 유지되는지, DB에 이미
-                        # notified=True로 남아있는지를 직접 비교할 수 있도록 남긴다.
-                        logger.info("FreeGame epic diag existing=%s", existing_notified)
-                        logger.info(
-                            "FreeGame epic diag incoming=%s",
-                            [str(item.get("external_id") or "") for item in items],
-                        )
                     for item in items:
                         external_id = str(item.get("external_id") or "")
-                        # 알림 대상 여부: DB에 처음 저장되는 게임뿐 아니라, 이미 저장은 됐지만
-                        # (필터에 걸리거나 알림이 꺼져 있거나 전송에 실패해) 아직 알림을 못 받은
-                        # 게임도 포함한다. existing_notified.get(id, False) == 이전에 실제로 알림이 나간 적이 있는가.
-                        item["is_new"] = not existing_notified.get(external_id, False)
+                        item["is_new"] = _is_pending_notification(item, existing.get(external_id))
                     ModelFreeGameItem.replace_source_items(source, items)
                     ModelFetchLog(source, "ok", "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
