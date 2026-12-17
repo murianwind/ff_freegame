@@ -28,10 +28,12 @@ def _load_logic():
     stub_scraper = types.ModuleType("ffpkg.scraper")
     stub_plugin = types.ModuleType("plugin"); stub_plugin.PluginModuleBase = object
     stub_framework = types.ModuleType("framework"); stub_framework.F = object
+    stub_requests = types.ModuleType("requests")
     stub_flask = types.ModuleType("flask")
     stub_flask.jsonify = stub_flask.render_template = lambda *a, **k: None
     for n, m in {"ffpkg.setup": stub_setup, "ffpkg.model": stub_model, "ffpkg.scraper": stub_scraper,
-                 "plugin": stub_plugin, "framework": stub_framework, "flask": stub_flask}.items():
+                 "plugin": stub_plugin, "framework": stub_framework, "flask": stub_flask,
+                 "requests": stub_requests}.items():
         sys.modules[n] = m
     return importlib.import_module("ffpkg.logic")
 
