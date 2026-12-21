@@ -18,7 +18,7 @@ def row(external_id, hours_ago=1, notified=True):
 
 
 def deleted_ids(rows, incoming, **kwargs):
-    return sorted(r.external_id for r in source_sync.rows_to_delete(rows, incoming, now=NOW, **kwargs))
+    return sorted(r.external_id for r in source_sync.rows_to_delete(rows, incoming, **kwargs))
 
 
 class 기존_행_삭제_조건(unittest.TestCase):
@@ -35,15 +35,16 @@ class 기존_행_삭제_조건(unittest.TestCase):
     def test_일부만_읽은_결과면_목록에_없는_행도_지우지_않는다(self):
         self.assertEqual(deleted_ids([row("a"), row("b")], {"new"}, delete_missing=False), [])
 
-    def test_보존이_오래_이어진_행은_지운다(self):
-        # Given: 3일 넘게 갱신되지 않은 행(장애가 길게 이어짐)
-        rows = [row("old", hours_ago=24 * 3 + 1), row("recent", hours_ago=24 * 3 - 1)]
-        # Then: 일부만 읽은 결과여도, 상태를 확인 못 한 행이어도 오래된 것은 지운다
-        self.assertEqual(deleted_ids(rows, set(), delete_missing=False), ["old"])
-        self.assertEqual(deleted_ids(rows, set(), keep_ids={"old", "recent"}), ["old"])
+    def test_남겨_둔_행은_오래_갱신되지_않아도_지우지_않는다(self):
+        # Given: 소스 전체 실패로 4일 동안 갱신되지 않은 행
+        rows = [row("steam_1", hours_ago=24 * 4), row("ig_1", hours_ago=24 * 4)]
+        # When/Then: 복구 뒤 첫 수집에서 상세 조회가 실패했거나 일부만 읽었어도 남긴다
+        self.assertEqual(deleted_ids(rows[:1], set(), keep_ids={"steam_1"}), [])
+        self.assertEqual(deleted_ids(rows[1:], set(), delete_missing=False), [])
 
-    def test_이번에_받은_행은_오래됐어도_지우지_않는다(self):
-        self.assertEqual(deleted_ids([row("a", hours_ago=24 * 30)], {"a"}, delete_missing=False), [])
+    def test_소스가_다시_다_읽히면_결과에_없는_행은_정리된다(self):
+        rows = [row("ended", hours_ago=24 * 4), row("still_free", hours_ago=24 * 4)]
+        self.assertEqual(deleted_ids(rows, {"still_free"}), ["ended"])
 
 
 if __name__ == "__main__":
