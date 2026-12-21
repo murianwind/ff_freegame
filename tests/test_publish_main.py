@@ -67,12 +67,12 @@ class main_반영(unittest.TestCase):
         return subprocess.run(["bash", SCRIPT, os.path.basename(src), os.path.basename(dst), sha],
                               cwd=self.tmp, capture_output=True, text=True, env=GIT_ENV)
 
-    def commit_on_main(self, subject, remove_github=False, files=("hotfix.py",), empty=False):
+    def commit_on_main(self, subject, remove_github=False, files=("hotfix.py",)):
         self.main_works = getattr(self, "main_works", 0) + 1
         work = self.clone(f"main-work-{self.main_works}", "main")
         if remove_github:
             git(work, "rm", "-rq", "--ignore-unmatch", ".github", "tests")
-        elif not empty:
+        else:
             for name in files:
                 write(os.path.join(work, name), "x\n")
             git(work, "add", "-A")
@@ -152,6 +152,20 @@ class main_반영(unittest.TestCase):
 
     def test_직접_커밋으로_github가_다시_들어와도_멈춘다(self):
         self.assert_직접_커밋이면_멈춘다((".github/workflows/test.yml", "hotfix.py"))
+
+    def test_배포_커밋을_되돌린_커밋이_있으면_멈춘다(self):
+        # Given: 배포 커밋을 git revert 했다(제목이 'Revert "publish: …"')
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        self.assertEqual(self.publish(self.advance_dev("v2\n")).returncode, 0)
+        work = self.clone("revert-work", "main")
+        git(work, "revert", "--no-edit", "HEAD")
+        git(work, "push", "-q", "origin", "HEAD:main")
+        reverted = git(work, "rev-parse", "HEAD")
+        # When
+        result = self.publish(self.advance_dev("v3\n"))
+        # Then
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(git(self.origin, "rev-parse", "main"), reverted)
 
     def test_변경을_dev로_옮기고_publish_커밋을_넣으면_다시_반영한다(self):
         # Given: 직접 커밋(.github 포함)으로 막힌 뒤, 변경을 dev로 옮겼다
