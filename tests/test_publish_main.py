@@ -1,5 +1,6 @@
 """BDD 스타일 검증: dev 내용을 배포 브랜치(main)로 옮기는 스크립트(.github/scripts/publish_main.sh)."""
 import os
+import pathlib
 import shutil
 import subprocess
 import tempfile
@@ -43,9 +44,9 @@ class main_반영(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def clone(self, name, branch, *extra):
+    def clone(self, name, branch, *extra, url=None):
         path = os.path.join(self.tmp, name)
-        subprocess.run(["git", "clone", "-q", *extra, "--branch", branch, self.origin, path], check=True,
+        subprocess.run(["git", "clone", "-q", *extra, "--branch", branch, url or self.origin, path], check=True,
                        capture_output=True)
         return path
 
@@ -67,7 +68,9 @@ class main_반영(unittest.TestCase):
 
     def test_dev_내용을_빼야_할_폴더_없이_main에_새_커밋으로_올린다(self):
         # Given: 설치본이 main을 얕게 clone해 둔 상태에서 dev가 앞서 나갔다
-        install = self.clone("install", "main", "--depth", "1")
+        # 일반 경로의 로컬 clone은 --depth를 무시하므로 file:// 주소로 얕게 clone한다.
+        install = self.clone("install", "main", "--depth", "1", url=pathlib.Path(self.origin).as_uri())
+        self.assertEqual(git(install, "rev-parse", "--is-shallow-repository"), "true")
         sha = self.advance_dev("v2\n")
         # When
         result = self.publish(sha)
