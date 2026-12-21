@@ -148,6 +148,11 @@ def _save_indiegala_seen(seen):
 
 
 def _filter_indiegala_items(items):
+    """표시 기간(처음 본 뒤 14일) 안의 게임만 남긴다.
+
+    돌려주는 값: (남긴 항목, 표시 기간이 지난 기존 행의 external_id). 기간이 지난 행은
+    일부만 읽은 수집에서도 지우도록 넘긴다.
+    """
     now = datetime.now()
     cutoff = now - timedelta(days=INDIEGALA_MAX_DISPLAY_DAYS)
     seen = _load_indiegala_seen()
@@ -160,6 +165,10 @@ def _filter_indiegala_items(items):
             first_seen = _parse_dt(row.created_time) or _parse_dt(row.updated_time) or now
             seen[external_id] = first_seen.isoformat()
 
+    expired_ids = {
+        external_id for external_id in existing
+        if external_id and (_parse_dt(seen.get(external_id)) or now) < cutoff
+    }
     filtered = []
     for item in items or []:
         external_id = str(item.get("external_id") or "")
@@ -177,7 +186,7 @@ def _filter_indiegala_items(items):
         filtered.append(item)
 
     _save_indiegala_seen(seen)
-    return filtered
+    return filtered, expired_ids
 
 
 def _format_game_line(game, bold_open, bold_close, escape=str):
@@ -340,9 +349,10 @@ class Logic(PluginModuleBase):
                 enabled_sources = set(_enabled_sources())
                 results = scraper.fetch_all()
                 outcomes = _source_outcomes(results)
+                expired_ids = {}
                 grouped = _split_source_payload(results)
                 if outcomes.get("indiegala", (SOURCE_OK,))[0] != SOURCE_FAILED:
-                    grouped["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
+                    grouped["indiegala"], expired_ids["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
                 fresh_free_games = []
 
                 for legacy_source in ["humble", "fanatical", "gmg", "directgames"]:
@@ -371,7 +381,8 @@ class Logic(PluginModuleBase):
                         external_id = str(item.get("external_id") or "")
                         item["is_new"] = _is_pending_notification(item, existing.get(external_id))
                     ModelFreeGameItem.replace_source_items(
-                        source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK)
+                        source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
+                        expired_ids=expired_ids.get(source, ()))
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)

@@ -46,6 +46,12 @@ class 기존_행_삭제_조건(unittest.TestCase):
         rows = [row("ended", hours_ago=24 * 4), row("still_free", hours_ago=24 * 4)]
         self.assertEqual(deleted_ids(rows, {"still_free"}), ["ended"])
 
+    def test_표시_기간이_지난_행은_일부만_읽은_결과여도_지운다(self):
+        # Given: 처음 본 지 14일이 지난 IndieGala 행과 아직 기간 안의 행
+        rows = [row("ig_old"), row("ig_recent")]
+        # When/Then
+        self.assertEqual(deleted_ids(rows, set(), delete_missing=False, expired_ids={"ig_old"}), ["ig_old"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

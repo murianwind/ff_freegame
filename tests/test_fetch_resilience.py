@@ -1,5 +1,6 @@
 """BDD 스타일 검증: 수집 실패와 결과 없음 구분, 소스별 격리, 메타크리틱 캐시."""
 import contextlib
+from datetime import datetime, timedelta
 import importlib.util
 import sys
 import types
@@ -87,9 +88,11 @@ class _Items:
         self.options = {}
         self.marked = []
 
-    def replace_source_items(self, source, items, keep_ids=(), delete_missing=True):
+    def replace_source_items(self, source, items, keep_ids=(), delete_missing=True, expired_ids=()):
         self.replaced[source] = list(items)
         self.options[source] = {"keep_ids": set(keep_ids), "delete_missing": delete_missing}
+        if expired_ids:
+            self.options[source]["expired_ids"] = set(expired_ids)
 
     def ensure_schema(self):
         pass
@@ -309,6 +312,34 @@ class Steam_검색_의존성(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"bs4": None}):
             with self.assertRaises(scraper.FetchError):
                 scraper._fetch_steam_search_appids()
+
+
+class IndieGala_표시_기간(unittest.TestCase):
+    def test_처음_본_지_14일이_지난_기존_행은_결과에서_빼고_만료_대상으로_알린다(self):
+        # Given: 15일 전에 처음 본 게임과 3일 전에 처음 본 게임이 저장돼 있고 둘 다 다시 수집됐다
+        now = datetime.now()
+        rows = [types.SimpleNamespace(external_id="ig_old", created_time=now, updated_time=now),
+                types.SimpleNamespace(external_id="ig_new", created_time=now, updated_time=now)]
+        seen = {"ig_old": (now - timedelta(days=15)).isoformat(), "ig_new": (now - timedelta(days=3)).isoformat()}
+        fake_F = types.SimpleNamespace(db=types.SimpleNamespace(
+            session=types.SimpleNamespace(query=lambda *a: _Query(rows))))
+        items = [{"external_id": "ig_old"}, {"external_id": "ig_new"}]
+        with mock.patch.object(logic, "F", fake_F), \
+                mock.patch.object(logic, "ModelFreeGameItem", _Items()), \
+                mock.patch.object(logic, "_load_indiegala_seen", lambda: dict(seen)), \
+                mock.patch.object(logic, "_save_indiegala_seen", lambda value: None):
+            # When
+            filtered, expired = logic._filter_indiegala_items(items)
+        # Then
+        self.assertEqual([i["external_id"] for i in filtered], ["ig_new"])
+        self.assertEqual(expired, {"ig_old"})
+
+    def test_일부만_읽은_IndieGala도_만료_대상은_지우도록_넘긴다(self):
+        runner = 실패한_소스의_기존_데이터는_유지된다()
+        with mock.patch.object(logic, "_filter_indiegala_items", lambda items: (items, {"ig_old"})):
+            items = runner.run_scheduler(runner.empty_results(indiegala=[], indiegala_free=None))
+        self.assertEqual(items.options["indiegala"]["expired_ids"], {"ig_old"})
+        self.assertFalse(items.options["indiegala"]["delete_missing"])
 
 
 if __name__ == "__main__":
