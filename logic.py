@@ -13,6 +13,7 @@ from framework import F
 from .model import ModelFetchLog, ModelFreeGameItem, ModelSetting
 from . import scraper
 from .setup import P
+from .timeutil import parse_local
 
 
 logger = P.logger
@@ -119,17 +120,6 @@ def _split_source_payload(results):
     return grouped
 
 
-def _parse_dt(value):
-    if not value:
-        return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
-    except Exception:
-        return None
-
-
 def _load_indiegala_seen():
     try:
         data = json.loads(ModelSetting.get(INDIEGALA_SEEN_SETTING_KEY) or "{}")
@@ -142,7 +132,7 @@ def _save_indiegala_seen(seen):
     cutoff = datetime.now() - timedelta(days=180)
     compacted = {
         key: value for key, value in (seen or {}).items()
-        if (_parse_dt(value) or cutoff) >= cutoff
+        if (parse_local(value) or cutoff) >= cutoff
     }
     ModelSetting.set(INDIEGALA_SEEN_SETTING_KEY, json.dumps(compacted, ensure_ascii=False))
 
@@ -162,19 +152,19 @@ def _filter_indiegala_items(items):
     }
     for external_id, row in existing.items():
         if external_id and external_id not in seen:
-            first_seen = _parse_dt(row.created_time) or _parse_dt(row.updated_time) or now
+            first_seen = parse_local(row.created_time) or parse_local(row.updated_time) or now
             seen[external_id] = first_seen.isoformat()
 
     expired_ids = {
         external_id for external_id in existing
-        if external_id and (_parse_dt(seen.get(external_id)) or now) < cutoff
+        if external_id and (parse_local(seen.get(external_id)) or now) < cutoff
     }
     filtered = []
     for item in items or []:
         external_id = str(item.get("external_id") or "")
         if not external_id:
             continue
-        first_seen = _parse_dt(seen.get(external_id))
+        first_seen = parse_local(seen.get(external_id))
         existing_row = existing.get(external_id)
         if first_seen:
             if first_seen < cutoff:
@@ -253,7 +243,6 @@ class Logic(PluginModuleBase):
         "notify_telegram_bot_token": "",
         "notify_telegram_chat_id": "",
         "notify_enabled": "False",
-        "notify_new_only": "False",
         "notify_exclude_epic_kr_unavailable": "False",
         "source_epic_enabled": "True",
         "source_steam_enabled": "True",
@@ -418,9 +407,8 @@ class Logic(PluginModuleBase):
                     "%d new game(s) marked as notified", len(pending))
             ModelFreeGameItem.mark_notified(pending)
             return
-        targets = list(games or [])
-        if _truthy(ModelSetting.get("notify_new_only")):
-            targets = [game for game in targets if game.get("is_new")]
+        # 아직 알리지 않은 게임만 보낸다. 이미 알린 게임을 매 주기 다시 보내지 않는다.
+        targets = [game for game in games or [] if game.get("is_new")]
         if _truthy(ModelSetting.get("notify_exclude_epic_kr_unavailable")):
             targets = [game for game in targets if not _is_epic_kr_unavailable(game)]
         if len(targets) == 0:

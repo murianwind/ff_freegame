@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from .setup import *
 from .source_sync import rows_to_delete
+from .timeutil import format_utc_iso
 
 
 ModelSetting = P.ModelSetting
@@ -93,7 +94,7 @@ class ModelFreeGameItem(ModelBase):
         row.current_price = float(data.get("current_price") or 0)
         row.discount_pct = int(data.get("discount_pct") or 0)
         row.is_free_period = bool(data.get("is_free_period"))
-        row.free_end = str(data.get("free_end") or "")
+        row.free_end = format_utc_iso(data.get("free_end"))
         row.rating = float(data.get("rating") or 0)
         row.rating_count = int(data.get("rating_count") or 0)
         row.metacritic_score = int(data.get("metacritic_score") or 0)
@@ -211,7 +212,6 @@ class ModelFreeGameItem(ModelBase):
             page = int(req.form.get("page", 1))
             search = str(req.form.get("search_word", "")).strip()
             platform = str(req.form.get("platform", "all")).strip()
-            only_free = str(req.form.get("only_free", "true")).lower() == "true"
             query = F.db.session.query(cls)
             if search != "":
                 query = query.filter(cls.title.like(f"%{search}%"))

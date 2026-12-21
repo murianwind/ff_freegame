@@ -7,12 +7,14 @@ Game deal scrapers:
   - IndieGala
   - STOVE
 """
+import json
 import logging
 import re
 import threading
-from datetime import datetime, timezone
 
 import requests
+
+from .timeutil import parse_iso
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +32,19 @@ _TIMEOUT = 20
 
 class FetchError(Exception):
     """수집 요청이 실패했다. "무료 게임이 없음"과 구분해 기존 데이터를 지우지 않게 한다."""
+
+
+def _as_float(value):
+    """숫자로 바꾸지 못하는 값(None, 빈 문자열, 글자)은 0.0으로 본다."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _as_int(value):
+    """"87.5" 같은 소수 문자열도 정수로 읽는다. 바꾸지 못하면 0."""
+    return int(_as_float(value))
 
 
 class FetchResult(list):
@@ -108,10 +123,7 @@ def _title_candidates(title):
 
 
 def _metacritic_from_deal(d):
-    try:
-        score = int(float(d.get("metacriticScore") or 0))
-    except Exception:
-        score = 0
+    score = _as_int(d.get("metacriticScore"))
     link = d.get("metacriticLink") or ""
     if link and link.startswith("/"):
         link = "https://www.metacritic.com" + link
@@ -161,7 +173,7 @@ def _cheapshark_metacritic_lookup(title="", steam_appid=None):
         best = None
         if steam_appid:
             deals = _get(f"{_CS_BASE}/deals", params={"pageSize": 5, "steamAppID": steam_appid}).json()
-            best = next((deal for deal in deals or [] if int(float(deal.get("metacriticScore") or 0)) > 0), None)
+            best = next((deal for deal in deals or [] if _as_int(deal.get("metacriticScore")) > 0), None)
             if best is None and deals:
                 best = deals[0]
         if best is None:
@@ -169,7 +181,7 @@ def _cheapshark_metacritic_lookup(title="", steam_appid=None):
                 deals = _get(f"{_CS_BASE}/deals", params={"pageSize": 12, "title": candidate}).json()
                 target = _normalize_game_title(candidate)
                 ranked = sorted(
-                    (deal for deal in deals or [] if int(float(deal.get("metacriticScore") or 0)) > 0),
+                    (deal for deal in deals or [] if _as_int(deal.get("metacriticScore")) > 0),
                     key=lambda deal: _deal_match_score(deal, target),
                     reverse=True,
                 )
@@ -186,26 +198,11 @@ def _cheapshark_metacritic_lookup(title="", steam_appid=None):
 def _cs_deal(d, override_platform=None):
     store_id = str(d.get("storeID", "1"))
     platform = override_platform or "cheapshark"
-    try:
-        disc = int(float(d.get("savings", 0)))
-    except Exception:
-        disc = 0
-    try:
-        orig = float(d.get("normalPrice", 0))
-    except Exception:
-        orig = 0.0
-    try:
-        curr = float(d.get("salePrice", 0))
-    except Exception:
-        curr = 0.0
-    try:
-        rating = float(d.get("steamRatingPercent") or 0)
-    except Exception:
-        rating = 0.0
-    try:
-        rc = int(d.get("steamRatingCount") or 0)
-    except Exception:
-        rc = 0
+    disc = _as_int(d.get("savings"))
+    orig = _as_float(d.get("normalPrice"))
+    curr = _as_float(d.get("salePrice"))
+    rating = _as_float(d.get("steamRatingPercent"))
+    rc = _as_int(d.get("steamRatingCount"))
     deal_id = d.get("dealID", "")
     game_id = d.get("gameID", "")
     title = d.get("title", "")
@@ -253,20 +250,10 @@ def fetch_cheapshark_deals(min_discount=75, max_pages=3):
             store_id = str(d.get("storeID", ""))
             if store_id in _CS_DEDICATED_STORE_IDS:
                 continue
-            try:
-                disc = int(float(d.get("savings", 0)))
-            except Exception:
-                disc = 0
-            if disc < min_discount:
+            if _as_int(d.get("savings")) < min_discount:
                 break
-            try:
-                orig = float(d.get("normalPrice", 0))
-            except Exception:
-                orig = 0.0
-            try:
-                curr = float(d.get("salePrice", 0))
-            except Exception:
-                curr = 0.0
+            orig = _as_float(d.get("normalPrice"))
+            curr = _as_float(d.get("salePrice"))
             if not (curr == 0.0 and orig > 0.0):
                 continue
             key = f"{d.get('gameID', '')}_{store_id}"
@@ -298,20 +285,10 @@ def _fetch_cs_store(store_id: str, min_discount=30, max_pages=3, free_only=False
         if not deals:
             break
         for d in deals:
-            try:
-                disc = int(float(d.get("savings", 0)))
-            except Exception:
-                disc = 0
-            if disc < min_discount:
+            if _as_int(d.get("savings")) < min_discount:
                 break
-            try:
-                orig = float(d.get("normalPrice", 0))
-            except Exception:
-                orig = 0.0
-            try:
-                curr = float(d.get("salePrice", 0))
-            except Exception:
-                curr = 0.0
+            orig = _as_float(d.get("normalPrice"))
+            curr = _as_float(d.get("salePrice"))
             if free_only and not (curr == 0.0 and orig > 0.0):
                 continue
             key = f"{d.get('gameID', '')}_{store_id}"
@@ -573,8 +550,8 @@ def fetch_epic_free():
                 pct = ds.get("discountPercentage", 100)
                 if pct == 0:
                     is_free_now = True
-                    free_start = _parse_dt(o.get("startDate"))
-                    free_end = _parse_dt(o.get("endDate"))
+                    free_start = parse_iso(o.get("startDate"))
+                    free_end = parse_iso(o.get("endDate"))
                     break
                 active_disc_pct = pct
         is_upcoming_free = False
@@ -583,8 +560,8 @@ def fetch_epic_free():
                 ds = o.get("discountSetting", {})
                 if ds.get("discountType") == "PERCENTAGE" and ds.get("discountPercentage", 100) == 0:
                     is_upcoming_free = True
-                    free_start = _parse_dt(o.get("startDate"))
-                    free_end = _parse_dt(o.get("endDate"))
+                    free_start = parse_iso(o.get("startDate"))
+                    free_end = parse_iso(o.get("endDate"))
                     break
         if not is_free_now and not is_upcoming_free:
             continue
@@ -660,11 +637,8 @@ def fetch_gog_free():
         price_info = p.get("price") or {}
         final_money = price_info.get("finalMoney") or {}
         base_money = price_info.get("baseMoney") or {}
-        try:
-            curr = float(final_money.get("amount") or 0)
-            orig = float(base_money.get("amount") or 0)
-        except Exception:
-            curr = orig = 0.0
+        curr = _as_float(final_money.get("amount"))
+        orig = _as_float(base_money.get("amount"))
         if curr > 0.0:
             continue
         slug = p.get("slug", "")
@@ -740,374 +714,333 @@ def fetch_indiegala_free():
     return results
 
 
+_STOVE_BASE = "https://store.onstove.com"
+_STOVE_PAGE_URLS = [
+    "https://store.onstove.com/ko/store/Discount_Mall",
+    "https://store.onstove.com/ko/store/stoveindie",
+    "https://store.onstove.com/ko/games?priceFilter=FREE",
+]
+_STOVE_HTML_HEADERS = dict(_HTML_HEADERS, Referer="https://store.onstove.com/")
+_STOVE_DETAIL_PRICE_RE = re.compile(
+    r"-100%\s+[^0-9]{0,5}([0-9][0-9,]*(?:\.[0-9]+)?)\s+[^0-9]{0,5}(0(?:\.0+)?)\b"
+)
+_STOVE_PRICE_RE = re.compile(r"(?:USD|KRW|[₩$])\s*([0-9][0-9,]*(?:\.[0-9]+)?)")
+_STOVE_ID_KEYS = ["productNo", "productId", "product_id", "product_no", "game_no"]
+_STOVE_TITLE_KEYS = ["productName", "name", "title", "product_name"]
+_STOVE_SALE_PRICE_KEYS = ["salePrice", "discountPrice", "currentPrice", "finalPrice", "price", "sellingPrice", "sale_price"]
+_STOVE_ORIGIN_PRICE_KEYS = ["originPrice", "originalPrice", "listPrice", "basePrice", "priceBeforeDiscount", "normalPrice", "origin_price"]
+_STOVE_IMAGE_KEYS = ["imageUrl", "image_url", "thumbnailUrl", "thumbnail_image_url", "verticalImageUrl", "horizontalImageUrl", "coverImageUrl", "title_image_square", "title_image_rectangle"]
+_STOVE_URL_KEYS = ["storeUrl", "store_url", "productUrl", "product_url", "url"]
+
+
+def _parse_price_text(value):
+    """가격 표기("₩1,000", "3.5", 0)에서 숫자만 읽는다. 읽지 못하면 0.0."""
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    return _as_float(re.sub(r"[^0-9.]+", "", str(value)))
+
+
+def _stove_abs_url(url):
+    if not url:
+        return ""
+    if url.startswith("http://") or url.startswith("https://"):
+        return url
+    if url.startswith("//"):
+        return "https:" + url
+    return _STOVE_BASE + url
+
+
+def _stove_price_values(text):
+    return [_as_float(match.group(1).replace(",", "")) for match in _STOVE_PRICE_RE.finditer(text)]
+
+
+def _iter_dicts(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _iter_dicts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _iter_dicts(value)
+
+
+def _pick(dct, keys):
+    for key in keys:
+        value = dct.get(key)
+        if value not in (None, "", [], {}):
+            return value
+    return None
+
+
+def _stove_game(game_id, title, image_url, store_url, original_price, discount_pct):
+    return {
+        "external_id": "stove_" + game_id,
+        "platform": "stove",
+        "title": title,
+        "image_url": _stove_abs_url(str(image_url).strip()),
+        "store_url": store_url,
+        "original_price": original_price,
+        "current_price": 0.0,
+        "discount_pct": discount_pct,
+        "is_free_period": True,
+        "free_start": None,
+        "free_end": None,
+        "genres": [],
+        "rating": 0.0,
+        "rating_count": 0,
+    }
+
+
+def _stove_build_game(data):
+    """내장 JSON의 상품 데이터 하나를 무료 게임 항목으로 바꾼다. 무료가 아니거나 정보가 모자라면 None."""
+    if isinstance(data.get("product"), dict):
+        data = data["product"]
+    game_id = _pick(data, _STOVE_ID_KEYS)
+    if game_id in (None, ""):
+        return None
+    game_id = str(game_id).strip()
+    title = _pick(data, _STOVE_TITLE_KEYS)
+    if not title:
+        return None
+    title = " ".join(str(title).split())
+    if _DEMO_TITLE_RE.search(title):
+        return None
+
+    amount = data.get("amount") if isinstance(data.get("amount"), dict) else {}
+    current_price = _parse_price_text(_pick(data, _STOVE_SALE_PRICE_KEYS) or amount.get("sales_price"))
+    original_price = _parse_price_text(_pick(data, _STOVE_ORIGIN_PRICE_KEYS) or amount.get("original_price"))
+    if original_price <= 0.0 or current_price != 0.0:
+        return None
+
+    url = _pick(data, _STOVE_URL_KEYS)
+    store_url = _stove_abs_url(str(url).strip()) if url else f"{_STOVE_BASE}/ko/games/{game_id}"
+    return _stove_game(
+        game_id, title, _pick(data, _STOVE_IMAGE_KEYS) or "", store_url,
+        original_price, int(_parse_price_text(amount.get("discount_rate")) or 100),
+    )
+
+
+def _stove_parse_detail_free_promo(text):
+    """상세 페이지 글자에서 "-100% 원가 0" 표기를 찾는다. 없으면 None."""
+    match = _STOVE_DETAIL_PRICE_RE.search(text)
+    if not match:
+        return None
+    original_price = _parse_price_text(match.group(1))
+    current_price = _parse_price_text(match.group(2))
+    if original_price <= 0.0 or current_price != 0.0:
+        return None
+    return {"original_price": original_price, "current_price": current_price, "discount_pct": 100}
+
+
+def _resolve_nuxt_refs(data, value, stack=None):
+    if stack is None:
+        stack = set()
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value < 0 or value >= len(data) or value in stack:
+            return None
+        target = data[value]
+        if isinstance(target, (dict, list)):
+            stack.add(value)
+            return _resolve_nuxt_refs(data, target, stack)
+        return target
+    if isinstance(value, dict):
+        return {key: _resolve_nuxt_refs(data, item, set(stack)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_nuxt_refs(data, item, set(stack)) for item in value]
+    return value
+
+
+def _stove_extract_json(html):
+    """페이지에 내장된 JSON(application/json 스크립트, __NUXT__, window.__STORE__)을 모두 꺼낸다."""
+    payloads = []
+    for match in re.finditer(r'<script[^>]+type=["\']application/json["\'][^>]*>(.*?)</script>', html, re.I | re.S):
+        raw = match.group(1).strip()
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            continue
+        if 'id="__NUXT_DATA__"' in match.group(0) and isinstance(payload, list):
+            payloads.append([_resolve_nuxt_refs(payload, item) for item in payload if isinstance(item, dict)])
+        else:
+            payloads.append(payload)
+    for pattern in [r"__NUXT__\s*=\s*(\{.*?\})\s*</script>", r"window\.__STORE__\s*=\s*(\{.*?\})\s*;"]:
+        for match in re.finditer(pattern, html, re.I | re.S):
+            try:
+                payloads.append(json.loads(match.group(1)))
+            except Exception:
+                pass
+    return payloads
+
+
+def _stove_payload_items(payload):
+    """내장 JSON에서 상품 후보를 고른다. 가장 긴 목록이 있으면 그것을, 없으면 모든 dict를 본다."""
+    if isinstance(payload, dict):
+        candidate_lists = [value for value in payload.values() if isinstance(value, list)]
+        if candidate_lists:
+            return [item for item in max(candidate_lists, key=len) if isinstance(item, dict)]
+    elif isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    return _iter_dicts(payload)
+
+
+_STOVE_DETAIL_FAILED = object()  # 상세 페이지를 읽지 못함(무료 아님과 구분)
+
+
+class _StoveCollector:
+    """STOVE 한 번의 수집 동안 세션, 상세 페이지 확인 결과, 이미 담은 게임을 들고 있는다.
+
+    unchecked_ids: 상세 페이지를 읽지 못해 무료인지 확인하지 못한 게임(기존 행을 지우지 않는다).
+    """
+
+    def __init__(self, session, soup_factory):
+        self.session = session
+        self.soup = soup_factory
+        self.detail_cache = {}
+        self.seen = set()
+        self.unchecked_ids = set()
+
+    def get(self, url):
+        resp = self.session.get(url, timeout=_TIMEOUT, allow_redirects=True, headers=_STOVE_HTML_HEADERS)
+        resp.raise_for_status()
+        return resp
+
+    def verify_detail(self, store_url):
+        if store_url not in self.detail_cache:
+            try:
+                html = self.get(store_url).text
+            except Exception as e:
+                log.warning("STOVE detail fetch failed: %s (%s)", store_url, e)
+                self.detail_cache[store_url] = _STOVE_DETAIL_FAILED
+            else:
+                text = " ".join(self.soup(html).stripped_strings)
+                self.detail_cache[store_url] = _stove_parse_detail_free_promo(text)
+        return self.detail_cache[store_url]
+
+    def _accept(self, game):
+        """상세 페이지로 무료임을 확인했고 처음 보는 게임이면 확정 값을 반영해 돌려준다."""
+        if game["external_id"] in self.seen:
+            return None
+        verified = self.verify_detail(game["store_url"])
+        if verified is _STOVE_DETAIL_FAILED:
+            self.unchecked_ids.add(game["external_id"])
+            return None
+        if not verified:
+            return None
+        game.update(verified)
+        self.seen.add(game["external_id"])
+        return game
+
+    def from_payload(self, payload):
+        games = []
+        for item in _stove_payload_items(payload):
+            game = _stove_build_game(item)
+            if game and self._accept(game):
+                games.append(game)
+        return games
+
+    def from_html_links(self, html):
+        games = []
+        for anchor in self.soup(html).find_all("a", href=True):
+            game = self._game_from_anchor(anchor)
+            if game and self._accept(game):
+                games.append(game)
+        return games
+
+    @staticmethod
+    def _free_block(anchor):
+        """링크에서 위로 올라가며 "-100% 원가 0" 가격 표기를 담은 블록을 찾는다."""
+        block = anchor
+        for _ in range(5):
+            text = " ".join(block.stripped_strings)
+            prices = _stove_price_values(text)
+            if "-100%" in text and prices and prices[-1] == 0.0 and any(value > 0.0 for value in prices[:-1]):
+                return block
+            if block.parent is None:
+                return None
+            block = block.parent
+        return block
+
+    def _game_from_anchor(self, anchor):
+        href = str(anchor.get("href") or "").strip()
+        match = re.search(r"/games/(\d+)", href)
+        if not match:
+            return None
+        game_id = match.group(1)
+        if "stove_" + game_id in self.seen:
+            return None
+        block = self._free_block(anchor)
+        if block is None:
+            return None
+
+        title = ""
+        for tag in block.find_all(["h1", "h2", "h3", "h4", "strong"]):
+            title = " ".join(tag.get_text(" ", strip=True).split())
+            if title:
+                break
+        title = title or game_id
+        if _DEMO_TITLE_RE.search(title):
+            return None
+
+        prices = _stove_price_values(" ".join(block.stripped_strings))
+        if len(prices) < 2:
+            return None
+        original_price = next((value for value in prices[:-1] if value > 0.0), 0.0)
+        if original_price <= 0.0 or prices[-1] != 0.0:
+            return None
+
+        image_node = block.find("img") or anchor.find("img")
+        image_url = ""
+        if image_node is not None:
+            image_url = image_node.get("src") or image_node.get("data-src") or image_node.get("data-lazy-src") or ""
+        return _stove_game(game_id, title, image_url, _stove_abs_url(href), original_price, 100)
+
+
 def fetch_stove_free():
     try:
-        import json
         from bs4 import BeautifulSoup
     except Exception as e:
         log.warning("BeautifulSoup not installed; STOVE skipped")
         raise FetchError("BeautifulSoup not installed") from e
 
-    def _abs_url(url):
-        if not url:
-            return ""
-        if url.startswith("http://") or url.startswith("https://"):
-            return url
-        if url.startswith("//"):
-            return "https:" + url
-        return "https://store.onstove.com" + url
-
-    def _to_float(value):
-        if value is None:
-            return 0.0
-        if isinstance(value, (int, float)):
-            return float(value)
-        text = re.sub(r"[^0-9.]+", "", str(value))
-        if not text:
-            return 0.0
-        try:
-            return float(text)
-        except Exception:
-            return 0.0
-
-    def _price_values(text):
-        values = []
-        for match in re.finditer(r"(?:USD|KRW|[₩$])\s*([0-9][0-9,]*(?:\.[0-9]+)?)", text):
-            try:
-                values.append(float(match.group(1).replace(",", "")))
-            except Exception:
-                pass
-        return values
-
-    def _iter_dicts(node):
-        if isinstance(node, dict):
-            yield node
-            for value in node.values():
-                for item in _iter_dicts(value):
-                    yield item
-        elif isinstance(node, list):
-            for value in node:
-                for item in _iter_dicts(value):
-                    yield item
-
-    def _pick(dct, keys):
-        for key in keys:
-            value = dct.get(key)
-            if value not in (None, "", [], {}):
-                return value
-        return None
-
-    def _store_url(game_id, data):
-        url = _pick(data, ["storeUrl", "store_url", "productUrl", "product_url", "url"])
-        if url:
-            return _abs_url(str(url).strip())
-        return "https://store.onstove.com/ko/games/" + str(game_id)
-
-    def _build_game(data):
-        if isinstance(data.get("product"), dict):
-            data = data["product"]
-        game_id = _pick(data, ["productNo", "productId", "product_id", "product_no", "game_no"])
-        if game_id in (None, ""):
-            return None
-        game_id = str(game_id).strip()
-        title = _pick(data, ["productName", "name", "title", "product_name"])
-        if not title:
-            return None
-        title = " ".join(str(title).split())
-        if _DEMO_TITLE_RE.search(title):
-            return None
-
-        amount = data.get("amount") if isinstance(data.get("amount"), dict) else {}
-        current_price = _to_float(_pick(data, ["salePrice", "discountPrice", "currentPrice", "finalPrice", "price", "sellingPrice", "sale_price"]) or amount.get("sales_price"))
-        original_price = _to_float(_pick(data, ["originPrice", "originalPrice", "listPrice", "basePrice", "priceBeforeDiscount", "normalPrice", "origin_price"]) or amount.get("original_price"))
-        if original_price <= 0.0 or current_price != 0.0:
-            return None
-
-        image_url = _pick(data, ["imageUrl", "image_url", "thumbnailUrl", "thumbnail_image_url", "verticalImageUrl", "horizontalImageUrl", "coverImageUrl", "title_image_square", "title_image_rectangle"]) or ""
-        return {
-            "external_id": "stove_" + game_id,
-            "platform": "stove",
-            "title": title,
-            "image_url": _abs_url(str(image_url).strip()),
-            "store_url": _store_url(game_id, data),
-            "original_price": original_price,
-            "current_price": 0.0,
-            "discount_pct": int(_to_float(amount.get("discount_rate")) or 100),
-            "is_free_period": True,
-            "free_start": None,
-            "free_end": None,
-            "genres": [],
-            "rating": 0.0,
-            "rating_count": 0,
-        }
-
-    detail_price_re = re.compile(
-        r"-100%\s+[^0-9]{0,5}([0-9][0-9,]*(?:\.[0-9]+)?)\s+[^0-9]{0,5}(0(?:\.0+)?)\b"
-    )
-    detail_cache = {}
-    detail_failed = object()  # 상세 페이지를 읽지 못함(무료 아님과 구분)
-    unchecked_ids = set()
-
-    def _verify_detail_free_promo(session, store_url):
-        if store_url in detail_cache:
-            return detail_cache[store_url]
-        try:
-            html = _stove_get(session, store_url, html=True, headers=html_headers).text
-        except Exception as e:
-            log.warning("STOVE detail fetch failed: %s (%s)", store_url, e)
-            detail_cache[store_url] = detail_failed
-            return detail_failed
-
-        text = " ".join(BeautifulSoup(html, "html.parser").stripped_strings)
-        match = detail_price_re.search(text)
-        if not match:
-            detail_cache[store_url] = None
-            return None
-
-        original_price = _to_float(match.group(1))
-        current_price = _to_float(match.group(2))
-        if original_price <= 0.0 or current_price != 0.0:
-            detail_cache[store_url] = None
-            return None
-
-        verified = {
-            "original_price": original_price,
-            "current_price": current_price,
-            "discount_pct": 100,
-        }
-        detail_cache[store_url] = verified
-        return verified
-
-    def _collect_games(payload, seen, session):
-        games = []
-        items = None
-        if isinstance(payload, dict):
-            candidate_lists = [value for value in payload.values() if isinstance(value, list)]
-            if candidate_lists:
-                items = max(candidate_lists, key=len)
-        elif isinstance(payload, list):
-            items = payload
-
-        if items is not None:
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                game = _build_game(item)
-                if not game:
-                    continue
-                verified = _verify_detail_free_promo(session, game["store_url"])
-                if verified is detail_failed:
-                    unchecked_ids.add(game["external_id"])
-                    continue
-                if not verified:
-                    continue
-                game.update(verified)
-                if game["external_id"] in seen:
-                    continue
-                seen.add(game["external_id"])
-                games.append(game)
-            return games
-
-        for item in _iter_dicts(payload):
-            game = _build_game(item)
-            if not game:
-                continue
-            verified = _verify_detail_free_promo(session, game["store_url"])
-            if verified is detail_failed:
-                unchecked_ids.add(game["external_id"])
-                continue
-            if not verified:
-                continue
-            game.update(verified)
-            if game["external_id"] in seen:
-                continue
-            seen.add(game["external_id"])
-            games.append(game)
-        return games
-
-    def _resolve_nuxt_refs(data, value, stack=None):
-        if stack is None:
-            stack = set()
-        if isinstance(value, int) and not isinstance(value, bool):
-            if value < 0 or value >= len(data) or value in stack:
-                return None
-            target = data[value]
-            if isinstance(target, (dict, list)):
-                stack.add(value)
-                return _resolve_nuxt_refs(data, target, stack)
-            return target
-        if isinstance(value, dict):
-            return {key: _resolve_nuxt_refs(data, item, set(stack)) for key, item in value.items()}
-        if isinstance(value, list):
-            return [_resolve_nuxt_refs(data, item, set(stack)) for item in value]
-        return value
-
-    def _extract_json_from_html(html):
-        payloads = []
-        for match in re.finditer(r'<script[^>]+type=["\']application/json["\'][^>]*>(.*?)</script>', html, re.I | re.S):
-            raw = match.group(1).strip()
-            if not raw:
-                continue
-            try:
-                payload = json.loads(raw)
-                if 'id="__NUXT_DATA__"' in match.group(0) and isinstance(payload, list):
-                    payloads.append([
-                        _resolve_nuxt_refs(payload, item)
-                        for item in payload
-                        if isinstance(item, dict)
-                    ])
-                else:
-                    payloads.append(payload)
-            except Exception:
-                pass
-        for pattern in [r"__NUXT__\s*=\s*(\{.*?\})\s*</script>", r"window\.__STORE__\s*=\s*(\{.*?\})\s*;"]:
-            for match in re.finditer(pattern, html, re.I | re.S):
-                try:
-                    payloads.append(json.loads(match.group(1)))
-                except Exception:
-                    pass
-        return payloads
-
-    def _stove_get(session, url, html=False, **kwargs):
-        headers = _HTML_HEADERS if html else _HEADERS
-        if "headers" not in kwargs:
-            kwargs["headers"] = headers
-        resp = session.get(url, timeout=_TIMEOUT, allow_redirects=True, **kwargs)
-        resp.raise_for_status()
-        return resp
-
-    api_headers = dict(_HEADERS, Referer="https://store.onstove.com/", Accept="application/json")
-    html_headers = dict(_HTML_HEADERS, Referer="https://store.onstove.com/")
-    api_urls = []
-    page_urls = [
-        "https://store.onstove.com/ko/store/Discount_Mall",
-        "https://store.onstove.com/ko/store/stoveindie",
-        "https://store.onstove.com/ko/games?priceFilter=FREE",
-    ]
-    results = []
-    seen = set()
-    session = requests.Session()
-
+    collector = _StoveCollector(requests.Session(), lambda html: BeautifulSoup(html, "html.parser"))
     try:
-        _stove_get(session, "https://store.onstove.com/", html=True, headers=html_headers)
+        collector.get(_STOVE_BASE + "/")
     except Exception as e:
         log.warning("STOVE session bootstrap failed: %s", e)
 
-    for api_url in api_urls:
-        try:
-            payload = _stove_get(session, api_url, headers=api_headers).json()
-        except Exception as e:
-            log.warning("STOVE API fetch failed: %s (%s)", api_url, e)
-            continue
-        results.extend(_collect_games(payload, seen, session))
-        if results:
-            log.info("STOVE free: %d game(s) found via API", len(results))
-            return results
-
     fetched_any_page = False
     page_failed = False  # 앞 페이지를 못 읽었으면 뒤 페이지 결과는 일부만 읽은 것이다
-    for page_url in page_urls:
+
+    def _result(games, how):
+        log.info("STOVE free: %d game(s) found via %s", len(games), how)
+        return FetchResult(games, keep_ids=collector.unchecked_ids, complete=not page_failed)
+
+    for page_url in _STOVE_PAGE_URLS:
         try:
-            html = _stove_get(session, page_url, html=True, headers=html_headers).text
+            html = collector.get(page_url).text
         except Exception as e:
             log.warning("STOVE page fetch failed: %s (%s)", page_url, e)
             page_failed = True
             continue
         fetched_any_page = True
 
-        for payload in _extract_json_from_html(html):
-            results.extend(_collect_games(payload, seen, session))
-        if results:
-            log.info("STOVE free: %d game(s) found via embedded JSON", len(results))
-            return FetchResult(results, keep_ids=unchecked_ids, complete=not page_failed)
+        games = []
+        for payload in _stove_extract_json(html):
+            games.extend(collector.from_payload(payload))
+        if games:
+            return _result(games, "embedded JSON")
 
-        soup = BeautifulSoup(html, "html.parser")
-        for anchor in soup.find_all("a", href=True):
-            href = str(anchor.get("href") or "").strip()
-            match = re.search(r"/games/(\d+)", href)
-            if not match:
-                continue
-            game_id = match.group(1)
-            external_id = "stove_" + game_id
-            if external_id in seen:
-                continue
-
-            block = anchor
-            for _ in range(5):
-                text = " ".join(block.stripped_strings)
-                prices = _price_values(text)
-                if "-100%" in text and prices and prices[-1] == 0.0 and any(value > 0.0 for value in prices[:-1]):
-                    break
-                if block.parent is None:
-                    block = None
-                    break
-                block = block.parent
-            if block is None:
-                continue
-
-            title = ""
-            for tag in block.find_all(["h1", "h2", "h3", "h4", "strong"]):
-                title = " ".join(tag.get_text(" ", strip=True).split())
-                if title:
-                    break
-            if not title:
-                title = game_id
-            if _DEMO_TITLE_RE.search(title):
-                continue
-
-            prices = _price_values(" ".join(block.stripped_strings))
-            if len(prices) < 2:
-                continue
-            original_price = 0.0
-            for value in prices[:-1]:
-                original_price = _to_float(value)
-                if original_price > 0.0:
-                    break
-            if original_price <= 0.0 or _to_float(prices[-1]) != 0.0:
-                continue
-
-            image_url = ""
-            image_node = block.find("img") or anchor.find("img")
-            if image_node is not None:
-                image_url = image_node.get("src") or image_node.get("data-src") or image_node.get("data-lazy-src") or ""
-
-            verified = _verify_detail_free_promo(session, _abs_url(href))
-            if verified is detail_failed:
-                unchecked_ids.add(external_id)
-                continue
-            if not verified:
-                continue
-
-            seen.add(external_id)
-            results.append({
-                "external_id": external_id,
-                "platform": "stove",
-                "title": title,
-                "image_url": _abs_url(str(image_url).strip()),
-                "store_url": _abs_url(href),
-                "original_price": verified["original_price"],
-                "current_price": verified["current_price"],
-                "discount_pct": verified["discount_pct"],
-                "is_free_period": True,
-                "free_start": None,
-                "free_end": None,
-                "genres": [],
-                "rating": 0.0,
-                "rating_count": 0,
-            })
-
-        if results:
-            log.info("STOVE free: %d game(s) found via HTML fallback", len(results))
-            return FetchResult(results, keep_ids=unchecked_ids, complete=not page_failed)
+        games = collector.from_html_links(html)
+        if games:
+            return _result(games, "HTML fallback")
 
     if not fetched_any_page:
         raise FetchError("STOVE pages fetch failed")
-    log.info("STOVE free: %d game(s) found", len(results))
-    return FetchResult(results, keep_ids=unchecked_ids, complete=not page_failed)
-
-
-def fetch_stove_deals():
-    return fetch_stove_free()
+    return _result([], "all pages")
 
 
 def _enrich_metacritic(items):
@@ -1129,7 +1062,7 @@ def fetch_all():
         "gog": fetch_gog_free,
         "indiegala": fetch_indiegala_deals,
         "indiegala_free": fetch_indiegala_free,
-        "stove": fetch_stove_deals,
+        "stove": fetch_stove_free,
     }
     data = {}
     for source, fetcher in fetchers.items():
@@ -1140,11 +1073,3 @@ def fetch_all():
             data[source] = None
     return data
 
-
-def _parse_dt(s):
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(str(s).rstrip("Z")).replace(tzinfo=timezone.utc)
-    except Exception:
-        return None
