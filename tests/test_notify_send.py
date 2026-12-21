@@ -23,7 +23,6 @@ class _Settings:
     def __init__(self, **values):
         self.values = {
             "notify_enabled": "True",
-            "notify_new_only": "True",
             "notify_exclude_epic_kr_unavailable": "False",
             "notify_discord_webhook": "",
             "notify_telegram_bot_token": "",
@@ -177,6 +176,35 @@ class 알림이_꺼져_있을_때(unittest.TestCase):
             with mock.patch.object(logic, "ModelSetting", on):
                 logic.Logic._notify(None, collect())
         # Then
+        post.assert_not_called()
+
+
+class 이미_알린_게임은_다시_보내지_않는다(unittest.TestCase):
+    def test_수집할_때마다_이미_알린_게임은_빼고_새_게임만_보낸다(self):
+        # Given: 알림과 Telegram이 켜져 있고, 이미 알린 게임과 새 게임이 함께 수집됐다
+        sent = {}
+
+        def post(url, json=None, **kwargs):
+            sent["text"] = json["text"]
+            return types.SimpleNamespace(raise_for_status=lambda: None)
+
+        settings = _Settings(notify_telegram_bot_token=BOT_TOKEN, notify_telegram_chat_id="1")
+        with mock.patch.object(logic, "ModelSetting", settings), \
+                mock.patch.object(logic, "ModelFreeGameItem", _Items()), \
+                mock.patch.object(logic.requests, "post", post, create=True):
+            # When
+            logic.Logic._notify(None, [game(title="Old", ext="o", is_new=False), game(title="Fresh", ext="f")])
+        # Then
+        self.assertIn("Fresh", sent["text"])
+        self.assertNotIn("Old", sent["text"])
+
+    def test_새_게임이_없으면_아무것도_보내지_않는다(self):
+        post = mock.Mock()
+        settings = _Settings(notify_telegram_bot_token=BOT_TOKEN, notify_telegram_chat_id="1")
+        with mock.patch.object(logic, "ModelSetting", settings), \
+                mock.patch.object(logic, "ModelFreeGameItem", _Items()), \
+                mock.patch.object(logic.requests, "post", post, create=True):
+            logic.Logic._notify(None, [game(ext="o", is_new=False)])
         post.assert_not_called()
 
 

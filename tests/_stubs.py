@@ -60,3 +60,48 @@ def load_scraper():
     sys.modules["ffscr"] = pkg
     sys.modules["requests"] = types.ModuleType("requests")
     return importlib.import_module("ffscr.scraper")
+
+
+class FakeSession:
+    """model.upsert가 쓰는 만큼만 흉내 낸 DB 세션. 기존 행은 없다고 본다."""
+
+    def __init__(self):
+        self.added = []
+
+    def query(self, *args):
+        return self
+
+    def filter_by(self, **kwargs):
+        return self
+
+    def first(self):
+        return None
+
+    def add(self, row):
+        self.added.append(row)
+
+
+def load_model():
+    """FlaskFarm·SQLAlchemy를 가짜로 바꿔 model 모듈을 불러온다. 반환: (model 모듈, FakeSession)."""
+    for name in list(sys.modules):
+        if name == "ffmdl" or name.startswith("ffmdl."):
+            del sys.modules[name]
+    pkg = types.ModuleType("ffmdl")
+    pkg.__path__ = [PLUGIN_DIR]
+    sys.modules["ffmdl"] = pkg
+
+    session = FakeSession()
+    column_factory = lambda *a, **k: None  # noqa: E731
+    db = types.SimpleNamespace(Column=column_factory, Integer=None, String=None, DateTime=None, Float=None,
+                               Boolean=None, Text=None, func=None)
+    stub_setup = types.ModuleType("ffmdl.setup")
+    stub_setup.P = types.SimpleNamespace(package_name="ff_freegame", ModelSetting=object, logger=RecordingLogger())
+    stub_setup.ModelBase = object
+    stub_setup.db = db
+    stub_setup.F = types.SimpleNamespace(db=types.SimpleNamespace(session=session))
+    stub_setup.__all__ = ["P", "ModelBase", "db", "F"]
+    stub_sqlalchemy = types.ModuleType("sqlalchemy")
+    stub_sqlalchemy.desc = stub_sqlalchemy.text = lambda *a, **k: None
+    sys.modules["ffmdl.setup"] = stub_setup
+    sys.modules["sqlalchemy"] = stub_sqlalchemy
+    return importlib.import_module("ffmdl.model"), session
