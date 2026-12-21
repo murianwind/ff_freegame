@@ -4,8 +4,9 @@
 # main 기록은 다시 쓰지 않으므로 기존 설치는 git pull(fast-forward)로 계속 받는다.
 set -euo pipefail
 
-src=$1
-dst=$2
+# 아래에서 main 작업 폴더로 cd하므로, 상대 경로로 받아도 되게 절대 경로로 바꿔 둔다.
+src=$(cd "$1" && pwd)
+dst=$(cd "$2" && pwd)
 source_sha=$3
 
 # 예전 실행을 다시 돌려 옛 내용이 배포되지 않게, 지금 dev의 최신 커밋일 때만 반영한다.

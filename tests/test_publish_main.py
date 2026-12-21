@@ -57,11 +57,13 @@ class main_반영(unittest.TestCase):
         return git(self.seed, "rev-parse", "HEAD")
 
     def publish(self, sha):
+        # 워크플로처럼 작업 폴더를 상대 경로로 넘긴다.
         self.runs = getattr(self, "runs", 0) + 1
         src = self.clone(f"src-{self.runs}", "dev")
         dst = self.clone(f"dst-{self.runs}", "main")
         git(src, "fetch", "-q", "origin", sha)
-        return subprocess.run(["bash", SCRIPT, src, dst, sha], capture_output=True, text=True, env=GIT_ENV)
+        return subprocess.run(["bash", SCRIPT, os.path.basename(src), os.path.basename(dst), sha],
+                              cwd=self.tmp, capture_output=True, text=True, env=GIT_ENV)
 
     def main_files(self):
         return sorted(git(self.origin, "ls-tree", "-r", "--name-only", "main").splitlines())
