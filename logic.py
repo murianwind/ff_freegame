@@ -64,10 +64,19 @@ def _is_pending_notification(item, existing):
     return item.get("platform") == "epic" and bool(item.get("is_free_period")) and not was_free
 
 
+def _normalize_source(source):
+    return "indiegala" if source == "indiegala_free" else source
+
+
+def _failed_sources(results):
+    """수집에 실패한(None) 소스. IndieGala는 두 수집원 중 하나라도 실패하면 실패로 본다."""
+    return {_normalize_source(source) for source, items in (results or {}).items() if items is None}
+
+
 def _split_source_payload(results):
     grouped = {source: [] for source in SOURCE_LABELS}
     for source, items in (results or {}).items():
-        normalized_source = "indiegala" if source == "indiegala_free" else source
+        normalized_source = _normalize_source(source)
         if normalized_source not in grouped:
             continue
         for item in items or []:
@@ -300,8 +309,10 @@ class Logic(PluginModuleBase):
                 ModelFreeGameItem.ensure_schema()
                 enabled_sources = set(_enabled_sources())
                 results = scraper.fetch_all()
+                failed_sources = _failed_sources(results)
                 grouped = _split_source_payload(results)
-                grouped["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
+                if "indiegala" not in failed_sources:
+                    grouped["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
                 fresh_free_games = []
 
                 for legacy_source in ["humble", "fanatical", "gmg", "directgames"]:
@@ -309,6 +320,11 @@ class Logic(PluginModuleBase):
 
                 for source, items in grouped.items():
                     if source not in enabled_sources:
+                        continue
+                    if source in failed_sources:
+                        # 실패와 "무료 게임 없음"을 구분해, 실패한 소스의 기존 데이터는 그대로 둔다.
+                        ModelFetchLog(source, "error", "fetch failed", 0).save()
+                        logger.warning("FreeGame source=%s fetch failed: kept existing items", source)
                         continue
                     existing = {
                         row[0]: (bool(row[1]), bool(row[2]))

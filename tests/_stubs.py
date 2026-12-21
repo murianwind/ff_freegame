@@ -48,3 +48,15 @@ def load_logic():
                  "requests": stub_requests}.items():
         sys.modules[n] = m
     return importlib.import_module("ffpkg.logic")
+
+
+def load_scraper():
+    """requests를 가짜 모듈로 바꿔 scraper 모듈만 불러온다(네트워크 없음)."""
+    for name in list(sys.modules):
+        if name == "ffscr" or name.startswith("ffscr."):
+            del sys.modules[name]
+    pkg = types.ModuleType("ffscr")
+    pkg.__path__ = [PLUGIN_DIR]
+    sys.modules["ffscr"] = pkg
+    sys.modules["requests"] = types.ModuleType("requests")
+    return importlib.import_module("ffscr.scraper")
