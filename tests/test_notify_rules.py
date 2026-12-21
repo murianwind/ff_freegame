@@ -1,44 +1,12 @@
 """BDD 스타일 검증: 예정(미공개) 무료 게임 알림 / 공개 전환 시 재알림."""
-import importlib
-import os
-import sys
-import types
 import unittest
 
+from _stubs import load_logic
+
 # 실행: python -m unittest discover -s tests  (저장소 루트에서)
-PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _load_logic():
-    for name in list(sys.modules):
-        if name == "ffpkg" or name.startswith("ffpkg."):
-            del sys.modules[name]
-    pkg = types.ModuleType("ffpkg")
-    pkg.__path__ = [PLUGIN_DIR]
-    sys.modules["ffpkg"] = pkg
-
-    class _Logger:
-        def __getattr__(self, _):
-            return lambda *a, **k: None
-
-    P = types.SimpleNamespace(logger=_Logger(), package_name="ff_freegame")
-    stub_setup = types.ModuleType("ffpkg.setup"); stub_setup.P = P
-    stub_model = types.ModuleType("ffpkg.model")
-    stub_model.ModelFetchLog = stub_model.ModelFreeGameItem = stub_model.ModelSetting = object
-    stub_scraper = types.ModuleType("ffpkg.scraper")
-    stub_plugin = types.ModuleType("plugin"); stub_plugin.PluginModuleBase = object
-    stub_framework = types.ModuleType("framework"); stub_framework.F = object
-    stub_requests = types.ModuleType("requests")
-    stub_flask = types.ModuleType("flask")
-    stub_flask.jsonify = stub_flask.render_template = lambda *a, **k: None
-    for n, m in {"ffpkg.setup": stub_setup, "ffpkg.model": stub_model, "ffpkg.scraper": stub_scraper,
-                 "plugin": stub_plugin, "framework": stub_framework, "flask": stub_flask,
-                 "requests": stub_requests}.items():
-        sys.modules[n] = m
-    return importlib.import_module("ffpkg.logic")
-
-
-logic = _load_logic()
+logic = load_logic()
 
 
 def epic(title, free_now, price=0.0, ext="e1"):

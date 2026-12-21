@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import html
 import json
 import threading
 import traceback
@@ -140,11 +141,11 @@ def _filter_indiegala_items(items):
     return filtered
 
 
-def _format_game_line(game, bold_open, bold_close):
+def _format_game_line(game, bold_open, bold_close, escape=str):
     prefix = "🆕 NEW " if game.get("is_new") else ""
-    title = game.get("title") or "Unknown"
-    platform = SOURCE_LABELS.get(game.get("platform"), game.get("platform"))
-    store_url = game.get("store_url") or ""
+    title = escape(game.get("title") or "Unknown")
+    platform = escape(str(SOURCE_LABELS.get(game.get("platform"), game.get("platform"))))
+    store_url = escape(game.get("store_url") or "")
     score = int(game.get("metacritic_score") or 0)
     line = f"{prefix}{bold_open}{title}{bold_close} ({platform})"
     if score > 0:
@@ -154,6 +155,22 @@ def _format_game_line(game, bold_open, bold_close):
     return line
 
 
+def _html_text(value):
+    # Telegram HTML 모드는 &, <, > 만 이스케이프하면 된다. 따옴표는 그대로 둔다.
+    return html.escape(str(value), quote=False)
+
+
+def _describe_send_error(error):
+    """발송 실패를 로그에 남길 형태로 줄인다.
+
+    요청 URL에 비밀값(봇 토큰, 웹훅 키)이 들어가므로 예외 메시지는 기록하지 않고
+    예외 종류와 HTTP 상태 코드만 남긴다.
+    """
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    name = type(error).__name__
+    return f"{name} (HTTP {status})" if status else name
+
+
 def _discord_send(webhook_url, games):
     lines = [_format_game_line(game, "**", "**") for game in games[:10]]
     content = "**무료 게임 알림**\n\n" + "\n\n".join(lines)
@@ -161,7 +178,7 @@ def _discord_send(webhook_url, games):
 
 
 def _telegram_send(bot_token, chat_id, games):
-    lines = [_format_game_line(game, "<b>", "</b>") for game in games[:10]]
+    lines = [_format_game_line(game, "<b>", "</b>", _html_text) for game in games[:10]]
     requests.post(
         f"https://api.telegram.org/bot{bot_token}/sendMessage",
         json={
@@ -328,6 +345,9 @@ class Logic(PluginModuleBase):
 
     def _notify(self, games):
         if _truthy(ModelSetting.get("notify_enabled")) is False:
+            # 꺼져 있는 동안 저장된 게임은 알린 것으로 처리한다. 그러지 않으면
+            # 나중에 알림을 켜는 순간 오래된 무료 게임까지 모두 신규로 발송된다.
+            ModelFreeGameItem.mark_notified([game for game in games or [] if game.get("is_new")])
             return
         targets = list(games or [])
         if _truthy(ModelSetting.get("notify_new_only")):
@@ -346,14 +366,14 @@ class Logic(PluginModuleBase):
                 sent_ok = True
                 logger.info("FreeGame Discord notification sent: %d", min(len(targets), 10))
             except Exception as e:
-                logger.error("FreeGame Discord notification failed: %s", e)
+                logger.error("FreeGame Discord notification failed: %s", _describe_send_error(e))
         if telegram_bot_token and telegram_chat_id:
             try:
                 _telegram_send(telegram_bot_token, telegram_chat_id, targets)
                 sent_ok = True
                 logger.info("FreeGame Telegram notification sent: %d", min(len(targets), 10))
             except Exception as e:
-                logger.error("FreeGame Telegram notification failed: %s", e)
+                logger.error("FreeGame Telegram notification failed: %s", _describe_send_error(e))
         if sent_ok:
             # 메시지 본문에는 최대 10개까지만 실제로 언급되므로(_discord_send/_telegram_send의
             # games[:10]), 그만큼만 notified 처리한다. 11번째 이후는 다음 발송 때 다시 대상이 된다.
