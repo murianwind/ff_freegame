@@ -4,11 +4,12 @@ name: publish-main
 # FlaskFarm은 기본 브랜치(main)를 git clone하고 git pull로 업데이트하므로,
 # main에는 플러그인 실행에 필요 없는 .github와 tests를 넣지 않는다.
 # 기존 설치가 git pull로 계속 받을 수 있게 main 기록은 다시 쓰지 않고 새 커밋만 쌓는다.
+# 수동 실행(workflow_dispatch)은 워크플로 파일이 기본 브랜치(main)에 있어야 해서 두지 않는다.
+# 실패한 반영은 해당 실행의 Re-run으로 다시 돌리며, 최신 dev가 아니면 스크립트가 건너뛴다.
 
 on:
   push:
     branches: [dev]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,19 +41,8 @@ jobs:
           path: dst
       - name: 배포 제외 폴더를 뺀 내용을 main에 반영
         env:
-          SOURCE_SHA: ${{ github.sha }}
-        run: |
-          # main의 추적 파일을 모두 지우고 dev의 추적 파일로 바꾼 뒤, 배포에서 뺄 폴더를 지운다.
-          git -C dst rm -rq --ignore-unmatch .
-          git -C src archive --format=tar HEAD | tar -x -C dst
-          rm -rf dst/.github dst/tests
-          cd dst
-          git add -A
-          if git diff --cached --quiet; then
-            echo "main에 반영할 변경이 없습니다."
-            exit 0
-          fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "publish: dev ${SOURCE_SHA::7}"
-          git push origin HEAD:main
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: bash src/.github/scripts/publish_main.sh src dst "${{ github.sha }}"
