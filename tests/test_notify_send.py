@@ -122,5 +122,45 @@ class 알림이_꺼져_있을_때(unittest.TestCase):
         self.assertEqual([g["external_id"] for g in items.marked], ["a", "b"])
 
 
+    def test_알림은_켰지만_발송_채널이_없으면_꺼진_것처럼_알림_처리한다(self):
+        # Given: 알림은 켜져 있지만 웹훅도 Telegram 토큰도 비어 있다
+        items = _Items()
+        post = mock.Mock()
+        with mock.patch.object(logic, "ModelSetting", _Settings()), \
+                mock.patch.object(logic, "ModelFreeGameItem", items), \
+                mock.patch.object(logic.requests, "post", post, create=True):
+            # When
+            logic.Logic._notify(None, [game(ext="a"), game(ext="b", is_new=False)])
+        # Then
+        post.assert_not_called()
+        self.assertEqual([g["external_id"] for g in items.marked], ["a"])
+
+    def test_끈_채로_수집한_게임은_알림을_켠_뒤_다시_수집해도_발송되지_않는다(self):
+        # Given: 알림이 꺼진 상태에서 처음 본 게임을 수집했다
+        store = {}
+
+        class _Store:
+            def mark_notified(self, items):
+                for item in items:
+                    store[item["external_id"]] = (True, bool(item.get("is_free_period")))
+
+        def collect():
+            item = {"external_id": "a", "platform": "steam", "title": "A", "is_free_period": True}
+            item["is_new"] = logic._is_pending_notification(item, store.get("a"))
+            return [item]
+
+        post = mock.Mock(return_value=types.SimpleNamespace(raise_for_status=lambda: None))
+        with mock.patch.object(logic, "ModelFreeGameItem", _Store()), \
+                mock.patch.object(logic.requests, "post", post, create=True):
+            with mock.patch.object(logic, "ModelSetting", _Settings(notify_enabled="False")):
+                logic.Logic._notify(None, collect())
+            # When: 알림과 Telegram을 켜고 같은 게임을 다시 수집한다
+            on = _Settings(notify_telegram_bot_token=BOT_TOKEN, notify_telegram_chat_id="1")
+            with mock.patch.object(logic, "ModelSetting", on):
+                logic.Logic._notify(None, collect())
+        # Then
+        post.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
