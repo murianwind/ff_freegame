@@ -1,5 +1,7 @@
 """BDD 스타일 검증: 수집 실패와 결과 없음 구분, 소스별 격리, 메타크리틱 캐시."""
 import contextlib
+import importlib.util
+import sys
 import types
 import unittest
 from unittest import mock
@@ -82,10 +84,12 @@ class _Items:
 
     def __init__(self):
         self.replaced = {}
+        self.options = {}
         self.marked = []
 
-    def replace_source_items(self, source, items):
+    def replace_source_items(self, source, items, keep_ids=(), delete_missing=True):
         self.replaced[source] = list(items)
+        self.options[source] = {"keep_ids": set(keep_ids), "delete_missing": delete_missing}
 
     def ensure_schema(self):
         pass
@@ -145,9 +149,89 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
         self.assertEqual(items.replaced["steam"], [])
         self.assertIn(("epic", "error"), [(s, st) for s, st, _, _ in _FetchLog.saved])
 
-    def test_IndieGala는_두_수집원_중_하나라도_실패하면_유지된다(self):
-        self.assertEqual(logic._failed_sources({"indiegala_free": None, "indiegala": []}), {"indiegala"})
-        self.assertEqual(logic._failed_sources({"epic": [], "gog": []}), set())
+    def run_scheduler(self, results):
+        items = _Items()
+        fake_F = types.SimpleNamespace(
+            app=types.SimpleNamespace(app_context=contextlib.nullcontext),
+            db=types.SimpleNamespace(session=types.SimpleNamespace(query=lambda *a: _Query())),
+        )
+        _FetchLog.saved = []
+        with mock.patch.object(logic, "F", fake_F), \
+                mock.patch.object(logic, "ModelFreeGameItem", items), \
+                mock.patch.object(logic, "ModelSetting", _Settings()), \
+                mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
+                mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
+                mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
+                mock.patch.object(logic.scraper, "fetch_all", lambda: results, create=True):
+            logic.Logic.scheduler_function(None)
+        return items
+
+    @staticmethod
+    def empty_results(**overrides):
+        results = {"epic": [], "steam": [], "cheapshark": [], "gog": [],
+                   "indiegala": [], "indiegala_free": [], "stove": []}
+        results.update(overrides)
+        return results
+
+    def test_IndieGala_한쪽_수집원만_실패하면_성공한_쪽은_저장하고_삭제는_하지_않는다(self):
+        # Given: CheapShark 경유 IndieGala는 성공(무료 1개), freebies 페이지는 실패
+        ig = {"external_id": "cs_1_30", "platform": "indiegala", "title": "I",
+              "is_free_period": True, "current_price": 0.0}
+        # When
+        items = self.run_scheduler(self.empty_results(indiegala=[ig], indiegala_free=None))
+        # Then
+        self.assertEqual([i["external_id"] for i in items.replaced["indiegala"]], ["cs_1_30"])
+        self.assertFalse(items.options["indiegala"]["delete_missing"])
+        self.assertTrue(items.options["gog"]["delete_missing"])
+
+    def test_IndieGala_두_수집원이_모두_실패하면_건드리지_않는다(self):
+        items = self.run_scheduler(self.empty_results(indiegala=None, indiegala_free=None))
+        self.assertNotIn("indiegala", items.replaced)
+
+    def test_상태를_확인하지_못한_게임의_기존_행은_지우지_않는다(self):
+        # Given: Steam 결과는 비었지만 두 후보의 상세 조회가 실패했다
+        steam = scraper.FetchResult([], keep_ids={"steam_1", "steam_3"})
+        # When
+        items = self.run_scheduler(self.empty_results(steam=steam))
+        # Then
+        self.assertEqual(items.replaced["steam"], [])
+        self.assertEqual(items.options["steam"], {"keep_ids": {"steam_1", "steam_3"}, "delete_missing": True})
+
+    def test_일부만_읽은_소스는_저장만_하고_삭제는_하지_않는다(self):
+        stove = scraper.FetchResult([], complete=False)
+        items = self.run_scheduler(self.empty_results(stove=stove))
+        self.assertFalse(items.options["stove"]["delete_missing"])
+        self.assertIn(("stove", "partial"), [(s, st) for s, st, _, _ in _FetchLog.saved])
+
+
+class Steam_상세_조회_실패(unittest.TestCase):
+    def test_요청_예외는_삼키지_않고_올린다(self):
+        with mock.patch.object(scraper, "_get", side_effect=OSError("429")):
+            with self.assertRaises(OSError):
+                scraper._steam_appdetails(1)
+
+    def test_Steam이_success_false로_답하면_무료_아님으로_본다(self):
+        resp = types.SimpleNamespace(json=lambda: {"1": {"success": False}})
+        with mock.patch.object(scraper, "_get", return_value=resp):
+            self.assertIsNone(scraper._steam_appdetails(1))
+
+    def test_상세_조회에_실패한_후보는_결과에서_빠지고_기존_행_보존_대상이_된다(self):
+        # Given: 후보 1은 요청 실패, 2는 무료, 3은 가격 정보가 깨져 있다
+        def detail(aid):
+            if aid == 1:
+                raise OSError("429 Too Many Requests")
+            return steam_detail("Good") if aid == 2 else steam_detail("Broken", initial=None)
+
+        with mock.patch.object(scraper, "_fetch_steam_search_appids", return_value=[1, 2, 3]), \
+                mock.patch.object(scraper, "_fetch_steam_featured_appids", return_value=[]), \
+                mock.patch.object(scraper, "_steam_appdetails", side_effect=detail), \
+                mock.patch.object(scraper, "_cheapshark_metacritic_lookup", return_value=(0, "")):
+            # When
+            games = scraper.fetch_steam_free()
+        # Then
+        self.assertEqual([g["external_id"] for g in games], ["steam_2"])
+        self.assertEqual(games.keep_ids, {"steam_1", "steam_3"})
+        self.assertTrue(games.complete)
 
 
 class 메타크리틱_캐시(unittest.TestCase):
@@ -178,6 +262,46 @@ class 메타크리틱_캐시(unittest.TestCase):
             for i in range(10):
                 scraper._cheapshark_metacritic_lookup(f"T{i}", steam_appid=i + 1)
         self.assertLessEqual(len(scraper._MC_CACHE), 3)
+
+
+HAS_BS4 = importlib.util.find_spec("bs4") is not None
+STOVE_JSON = ('<script type="application/json">{"list": [{"productNo": 123, "productName": "Free Game",'
+              ' "originPrice": 15000, "salePrice": 0}]}</script>')
+
+
+class _StoveSession:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def get(self, url, **kwargs):
+        if url not in self.pages:
+            raise OSError(f"failed: {url}")
+        return types.SimpleNamespace(text=self.pages[url], raise_for_status=lambda: None)
+
+
+@unittest.skipUnless(HAS_BS4, "beautifulsoup4 필요")
+class STOVE_부분_실패(unittest.TestCase):
+    def run_stove(self, pages):
+        with mock.patch.object(scraper.requests, "Session", lambda: _StoveSession(pages), create=True):
+            return scraper.fetch_stove_free()
+
+    def test_상세_페이지_조회가_실패한_게임은_기존_행_보존_대상이_된다(self):
+        games = self.run_stove({"https://store.onstove.com/ko/store/Discount_Mall": STOVE_JSON})
+        self.assertEqual(list(games), [])
+        self.assertEqual(games.keep_ids, {"stove_123"})
+
+    def test_앞_목록_페이지가_실패하고_뒤_페이지에서_찾으면_일부만_읽은_결과다(self):
+        games = self.run_stove({
+            "https://store.onstove.com/ko/store/stoveindie": STOVE_JSON,
+            "https://store.onstove.com/ko/games/123": "<div>-100% ₩15,000 ₩0</div>",
+        })
+        self.assertEqual([g["external_id"] for g in games], ["stove_123"])
+        self.assertFalse(games.complete)
+
+    def test_BeautifulSoup이_없으면_결과_없음이_아니라_실패다(self):
+        with mock.patch.dict(sys.modules, {"bs4": None}):
+            with self.assertRaises(scraper.FetchError):
+                scraper.fetch_stove_free()
 
 
 if __name__ == "__main__":

@@ -68,9 +68,39 @@ def _normalize_source(source):
     return "indiegala" if source == "indiegala_free" else source
 
 
-def _failed_sources(results):
-    """수집에 실패한(None) 소스. IndieGala는 두 수집원 중 하나라도 실패하면 실패로 본다."""
-    return {_normalize_source(source) for source, items in (results or {}).items() if items is None}
+SOURCE_OK = "ok"
+SOURCE_PARTIAL = "partial"
+SOURCE_FAILED = "failed"
+
+
+def _source_outcomes(results):
+    """소스별 (상태, 지우지 말아야 할 external_id) 를 돌려준다.
+
+    - failed: 수집원이 모두 실패(None). 기존 데이터를 건드리지 않는다.
+    - partial: 일부 수집원이 실패했거나 일부만 읽은 결과. 저장은 하고 삭제는 하지 않는다.
+    - ok: 다 읽었다. 결과에 없는 기존 행은 지우되 keep_ids는 남긴다.
+    IndieGala는 두 수집원(indiegala, indiegala_free)을 합쳐서 판정한다.
+    """
+    states, keep_ids = {}, {}
+    for source, items in (results or {}).items():
+        name = _normalize_source(source)
+        keep = keep_ids.setdefault(name, set())
+        if items is None:
+            states.setdefault(name, []).append(SOURCE_FAILED)
+            continue
+        keep.update(str(i) for i in getattr(items, "keep_ids", ()) if i)
+        complete = getattr(items, "complete", True)
+        states.setdefault(name, []).append(SOURCE_OK if complete else SOURCE_PARTIAL)
+    outcomes = {}
+    for name, sub_states in states.items():
+        if all(state == SOURCE_FAILED for state in sub_states):
+            state = SOURCE_FAILED
+        elif all(state == SOURCE_OK for state in sub_states):
+            state = SOURCE_OK
+        else:
+            state = SOURCE_PARTIAL
+        outcomes[name] = (state, keep_ids[name])
+    return outcomes
 
 
 def _split_source_payload(results):
@@ -309,9 +339,9 @@ class Logic(PluginModuleBase):
                 ModelFreeGameItem.ensure_schema()
                 enabled_sources = set(_enabled_sources())
                 results = scraper.fetch_all()
-                failed_sources = _failed_sources(results)
+                outcomes = _source_outcomes(results)
                 grouped = _split_source_payload(results)
-                if "indiegala" not in failed_sources:
+                if outcomes.get("indiegala", (SOURCE_OK,))[0] != SOURCE_FAILED:
                     grouped["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
                 fresh_free_games = []
 
@@ -321,7 +351,8 @@ class Logic(PluginModuleBase):
                 for source, items in grouped.items():
                     if source not in enabled_sources:
                         continue
-                    if source in failed_sources:
+                    state, keep_ids = outcomes.get(source, (SOURCE_OK, set()))
+                    if state == SOURCE_FAILED:
                         # 실패와 "무료 게임 없음"을 구분해, 실패한 소스의 기존 데이터는 그대로 둔다.
                         ModelFetchLog(source, "error", "fetch failed", 0).save()
                         logger.warning("FreeGame source=%s fetch failed: kept existing items", source)
@@ -339,8 +370,9 @@ class Logic(PluginModuleBase):
                     for item in items:
                         external_id = str(item.get("external_id") or "")
                         item["is_new"] = _is_pending_notification(item, existing.get(external_id))
-                    ModelFreeGameItem.replace_source_items(source, items)
-                    ModelFetchLog(source, "ok", "", len(items)).save()
+                    ModelFreeGameItem.replace_source_items(
+                        source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK)
+                    ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)
 
