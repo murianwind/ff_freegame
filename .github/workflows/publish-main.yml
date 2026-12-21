@@ -1,0 +1,58 @@
+name: publish-main
+
+# dev에 머지되면 테스트를 통과한 내용을 배포 브랜치(main)로 옮긴다.
+# FlaskFarm은 기본 브랜치(main)를 git clone하고 git pull로 업데이트하므로,
+# main에는 플러그인 실행에 필요 없는 .github와 tests를 넣지 않는다.
+# 기존 설치가 git pull로 계속 받을 수 있게 main 기록은 다시 쓰지 않고 새 커밋만 쌓는다.
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: dev 내용 가져오기
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: src
+          persist-credentials: false
+      - name: main 가져오기
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: dst
+      - name: 배포 제외 폴더를 뺀 내용을 main에 반영
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          # main의 추적 파일을 모두 지우고 dev의 추적 파일로 바꾼 뒤, 배포에서 뺄 폴더를 지운다.
+          git -C dst rm -rq --ignore-unmatch .
+          git -C src archive --format=tar HEAD | tar -x -C dst
+          rm -rf dst/.github dst/tests
+          cd dst
+          git add -A
+          if git diff --cached --quiet; then
+            echo "main에 반영할 변경이 없습니다."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "publish: dev ${SOURCE_SHA::7}"
+          git push origin HEAD:main

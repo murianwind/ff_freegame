@@ -2,8 +2,8 @@ name: test
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  # dev에 머지되면 publish-main.yml이 이 워크플로를 불러 테스트한 뒤 main에 반영한다.
+  workflow_call:
 
 permissions:
   contents: read
