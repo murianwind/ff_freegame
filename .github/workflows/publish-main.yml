@@ -1,0 +1,48 @@
+name: publish-main
+
+# dev에 머지되면 테스트를 통과한 내용을 배포 브랜치(main)로 옮긴다.
+# FlaskFarm은 기본 브랜치(main)를 git clone하고 git pull로 업데이트하므로,
+# main에는 플러그인 실행에 필요 없는 .github와 tests를 넣지 않는다.
+# 기존 설치가 git pull로 계속 받을 수 있게 main 기록은 다시 쓰지 않고 새 커밋만 쌓는다.
+# 수동 실행(workflow_dispatch)은 워크플로 파일이 기본 브랜치(main)에 있어야 해서 두지 않는다.
+# 실패한 반영은 해당 실행의 Re-run으로 다시 돌리며, 최신 dev가 아니면 스크립트가 건너뛴다.
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: dev 내용 가져오기
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: src
+          persist-credentials: false
+      - name: main 가져오기
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: dst
+      - name: 배포 제외 폴더를 뺀 내용을 main에 반영
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: bash src/.github/scripts/publish_main.sh src dst "${{ github.sha }}"
