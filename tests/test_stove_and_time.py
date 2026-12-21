@@ -71,6 +71,18 @@ class STOVE_수집(unittest.TestCase):
         })
         self.assertEqual(games, [])
 
+    def test_NUXT_참조_해석이_실패해도_HTML_링크에서_찾는다(self):
+        # Given: 해석에 실패하는 __NUXT_DATA__와 유효한 게임 링크가 함께 있는 페이지
+        page = '<script id="__NUXT_DATA__" type="application/json">[{"a": 1}, 2]</script>' + FALLBACK_PAGE
+        with mock.patch.object(scraper, "_resolve_nuxt_refs", side_effect=RecursionError("too deep")):
+            # When
+            games, _ = run_stove({
+                "https://store.onstove.com/ko/store/Discount_Mall": page,
+                "https://store.onstove.com/ko/games/456": DETAIL_FREE.replace("15,000", "20,000"),
+            })
+        # Then
+        self.assertEqual([g["external_id"] for g in games], ["stove_456"])
+
     def test_모든_페이지_요청이_실패하면_실패로_알린다(self):
         with self.assertRaises(scraper.FetchError):
             run_stove({})
@@ -104,6 +116,12 @@ class 가격_변환_공통_헬퍼(unittest.TestCase):
         self.assertEqual(scraper._as_int("87.5"), 87)
         self.assertEqual(scraper._as_int(""), 0)
 
+    def test_유한하지_않은_숫자도_0이다(self):
+        for value in ("nan", "inf", "-inf"):
+            with self.subTest(value=value):
+                self.assertEqual(scraper._as_int(value), 0)
+                self.assertEqual(scraper._as_float(value), 0.0)
+
 
 class 시간_변환_공통_유틸(unittest.TestCase):
     def setUp(self):
@@ -126,9 +144,19 @@ class 시간_변환_공통_유틸(unittest.TestCase):
         self.assertEqual(self.timeutil.format_utc_iso(None), "")
         self.assertEqual(self.timeutil.format_utc_iso(""), "")
 
-    def test_Epic_종료_시각은_통일된_형식으로_파싱된다(self):
-        self.assertIs(scraper.parse_iso, self.timeutil.parse_iso)
-
+    def test_Epic_종료_시각은_저장할_때_UTC_Z_형식이_된다(self):
+        # Given: Epic이 "...000Z" 형식으로 종료 시각을 준다
+        element = {"id": "e1", "title": "Free Epic", "price": {"totalPrice": {"originalPrice": 1999}},
+                   "promotions": {"promotionalOffers": [{"promotionalOffers": [{
+                       "startDate": "2026-12-18T16:00:00.000Z", "endDate": "2026-12-25T16:00:00.000Z",
+                       "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": 0}}]}]}}
+        resp = types.SimpleNamespace(json=lambda: {"data": {"Catalog": {"searchStore": {"elements": [element]}}}})
+        with mock.patch.object(scraper, "_get", return_value=resp), \
+                mock.patch.object(scraper, "_fetch_epic_kr_catalog", return_value=None):
+            # When: 수집한 값을 upsert와 같은 방식으로 저장 형식으로 바꾼다
+            games = scraper.fetch_epic_free()
+        # Then
+        self.assertEqual(self.timeutil.format_utc_iso(games[0]["free_end"]), "2026-12-25T16:00:00Z")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

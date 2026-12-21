@@ -9,6 +9,7 @@ Game deal scrapers:
 """
 import json
 import logging
+import math
 import re
 import threading
 
@@ -35,11 +36,12 @@ class FetchError(Exception):
 
 
 def _as_float(value):
-    """숫자로 바꾸지 못하는 값(None, 빈 문자열, 글자)은 0.0으로 본다."""
+    """숫자로 바꾸지 못하는 값(None, 빈 문자열, 글자, nan, inf)은 0.0으로 본다."""
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return 0.0
+    return number if math.isfinite(number) else 0.0
 
 
 def _as_int(value):
@@ -861,12 +863,12 @@ def _stove_extract_json(html):
             continue
         try:
             payload = json.loads(raw)
+            if 'id="__NUXT_DATA__"' in match.group(0) and isinstance(payload, list):
+                # 참조가 깊거나 이상하게 꼬여 해석에 실패하면 이 payload만 건너뛴다.
+                payload = [_resolve_nuxt_refs(payload, item) for item in payload if isinstance(item, dict)]
         except Exception:
             continue
-        if 'id="__NUXT_DATA__"' in match.group(0) and isinstance(payload, list):
-            payloads.append([_resolve_nuxt_refs(payload, item) for item in payload if isinstance(item, dict)])
-        else:
-            payloads.append(payload)
+        payloads.append(payload)
     for pattern in [r"__NUXT__\s*=\s*(\{.*?\})\s*</script>", r"window\.__STORE__\s*=\s*(\{.*?\})\s*;"]:
         for match in re.finditer(pattern, html, re.I | re.S):
             try:
