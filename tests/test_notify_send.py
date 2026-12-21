@@ -135,6 +135,24 @@ class 알림이_꺼져_있을_때(unittest.TestCase):
         post.assert_not_called()
         self.assertEqual([g["external_id"] for g in items.marked], ["a"])
 
+    def test_Telegram_설정이_불완전하면_경고를_남기고_토큰은_기록하지_않는다(self):
+        # Given: 알림은 켜져 있고 Telegram 토큰만 있고 chat_id가 비어 있다
+        items = _Items()
+        post = mock.Mock()
+        log = RecordingLogger()
+        with mock.patch.object(logic, "ModelSetting", _Settings(notify_telegram_bot_token=BOT_TOKEN)), \
+                mock.patch.object(logic, "ModelFreeGameItem", items), \
+                mock.patch.object(logic, "logger", log), \
+                mock.patch.object(logic.requests, "post", post, create=True):
+            # When
+            logic.Logic._notify(None, [game(ext="a")])
+        # Then: 발송 없이 알림 처리되고, 경고는 남되 토큰은 없다
+        post.assert_not_called()
+        self.assertEqual([g["external_id"] for g in items.marked], ["a"])
+        self.assertIn("warning", [level for level, _ in log.records])
+        self.assertNotIn("SECRET-bot-token", log.text())
+
+
     def test_끈_채로_수집한_게임은_알림을_켠_뒤_다시_수집해도_발송되지_않는다(self):
         # Given: 알림이 꺼진 상태에서 처음 본 게임을 수집했다
         store = {}

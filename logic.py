@@ -348,10 +348,16 @@ class Logic(PluginModuleBase):
         telegram_bot_token = ModelSetting.get("notify_telegram_bot_token")
         telegram_chat_id = ModelSetting.get("notify_telegram_chat_id")
         has_channel = bool(discord_webhook) or bool(telegram_bot_token and telegram_chat_id)
-        if not _truthy(ModelSetting.get("notify_enabled")) or not has_channel:
+        notify_enabled = _truthy(ModelSetting.get("notify_enabled"))
+        if not notify_enabled or not has_channel:
             # 알림이 꺼져 있거나 보낼 채널이 없는 동안 저장된 게임은 알린 것으로 처리한다.
             # 그러지 않으면 나중에 알림을 켜는 순간 오래된 무료 게임까지 모두 신규로 발송된다.
-            ModelFreeGameItem.mark_notified([game for game in games or [] if game.get("is_new")])
+            pending = [game for game in games or [] if game.get("is_new")]
+            if notify_enabled and pending:
+                logger.warning(
+                    "FreeGame notification skipped: no complete channel (Discord webhook, or Telegram token and chat id); "
+                    "%d new game(s) marked as notified", len(pending))
+            ModelFreeGameItem.mark_notified(pending)
             return
         targets = list(games or [])
         if _truthy(ModelSetting.get("notify_new_only")):
