@@ -380,9 +380,9 @@ def _steam_game_dict(appid: int, detail: dict):
 def _fetch_steam_search_appids(max_pages: int = 5) -> list:
     try:
         from bs4 import BeautifulSoup
-    except ImportError:
+    except ImportError as e:
         log.warning("BeautifulSoup not installed; Steam search skipped")
-        return []
+        raise FetchError("BeautifulSoup not installed") from e
     appids, seen = [], set()
     for page in range(1, max_pages + 1):
         try:

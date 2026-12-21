@@ -304,5 +304,12 @@ class STOVE_부분_실패(unittest.TestCase):
                 scraper.fetch_stove_free()
 
 
+class Steam_검색_의존성(unittest.TestCase):
+    def test_BeautifulSoup이_없으면_Steam_검색은_결과_없음이_아니라_실패다(self):
+        with mock.patch.dict(sys.modules, {"bs4": None}):
+            with self.assertRaises(scraper.FetchError):
+                scraper._fetch_steam_search_appids()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

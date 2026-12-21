@@ -6,6 +6,7 @@ from sqlalchemy import desc
 from sqlalchemy import text
 
 from .setup import *
+from .source_sync import rows_to_delete
 
 
 ModelSetting = P.ModelSetting
@@ -158,24 +159,20 @@ class ModelFreeGameItem(ModelBase):
 
     @classmethod
     def replace_source_items(cls, source_name, items, keep_ids=(), delete_missing=True):
-        """소스의 행을 items로 맞춘다.
+        """소스의 행을 items로 맞춘다. 지울 행은 source_sync.rows_to_delete가 정한다.
 
         keep_ids: 이번에 상태를 확인하지 못해 지우지 않을 external_id.
         delete_missing: False이면(일부만 읽은 결과) 목록에 없는 기존 행을 지우지 않고 저장만 한다.
         """
         with F.app.app_context():
-            if delete_missing:
-                preserved_ids = {
-                    str(item.get("external_id") or "")
-                    for item in items
-                    if str(item.get("external_id") or "")
-                }
-                preserved_ids.update(str(external_id) for external_id in keep_ids if external_id)
-                query = F.db.session.query(cls).filter_by(platform=source_name)
-                if preserved_ids:
-                    query.filter(~cls.external_id.in_(preserved_ids)).delete(synchronize_session=False)
-                else:
-                    query.delete(synchronize_session=False)
+            incoming_ids = {
+                str(item.get("external_id") or "")
+                for item in items
+                if str(item.get("external_id") or "")
+            }
+            rows = F.db.session.query(cls).filter_by(platform=source_name).all()
+            for row in rows_to_delete(rows, incoming_ids, keep_ids, delete_missing):
+                F.db.session.delete(row)
             for item in items:
                 cls.upsert(item)
             F.db.session.commit()
