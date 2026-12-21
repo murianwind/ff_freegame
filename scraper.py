@@ -9,6 +9,7 @@ Game deal scrapers:
 """
 import logging
 import re
+import threading
 from datetime import datetime, timezone
 
 import requests
@@ -25,6 +26,23 @@ _HTML_HEADERS = {
     "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8",
 }
 _TIMEOUT = 20
+
+
+class FetchError(Exception):
+    """수집 요청이 실패했다. "무료 게임이 없음"과 구분해 기존 데이터를 지우지 않게 한다."""
+
+
+class FetchResult(list):
+    """수집 결과 목록. 일부 실패가 있으면 그 사실을 함께 담는다.
+
+    keep_ids: 상태를 확인하지 못해 기존 행을 지우면 안 되는 external_id.
+    complete: False이면 일부만 읽은 결과라, 목록에 없는 기존 행도 지우지 않는다.
+    """
+
+    def __init__(self, items=(), keep_ids=(), complete=True):
+        super().__init__(items)
+        self.keep_ids = set(keep_ids)
+        self.complete = complete
 
 
 def _get(url, html=False, **kwargs):
@@ -48,6 +66,8 @@ _STORE_MAP = {
 }
 _CS_DEDICATED_STORE_IDS = {"1", "7", "30"}
 _MC_CACHE = {}
+_MC_CACHE_MAX = 2000
+_MC_CACHE_LOCK = threading.Lock()
 _TITLE_SUFFIX_RE = re.compile(
     r"\b("
     r"complete|deluxe|ultimate|definitive|gold|premium|collector'?s|anniversary|remastered|remaster|"
@@ -116,13 +136,27 @@ def _deal_match_score(deal, target):
     return int((overlap / max(len(target_words), len(deal_words))) * 70)
 
 
+def _mc_cache_get(key):
+    with _MC_CACHE_LOCK:
+        return _MC_CACHE.get(key)
+
+
+def _mc_cache_put(key, value):
+    with _MC_CACHE_LOCK:
+        _MC_CACHE.pop(key, None)
+        while len(_MC_CACHE) >= _MC_CACHE_MAX:
+            _MC_CACHE.pop(next(iter(_MC_CACHE)))
+        _MC_CACHE[key] = value
+    return value
+
+
 def _cheapshark_metacritic_lookup(title="", steam_appid=None):
     key = f"{steam_appid or ''}:{title or ''}".lower()
-    if key in _MC_CACHE:
-        return _MC_CACHE[key]
+    cached = _mc_cache_get(key)
+    if cached is not None:
+        return cached
     if not (steam_appid or title):
-        _MC_CACHE[key] = (0, "")
-        return _MC_CACHE[key]
+        return (0, "")
     try:
         best = None
         if steam_appid:
@@ -142,11 +176,11 @@ def _cheapshark_metacritic_lookup(title="", steam_appid=None):
                 if ranked and _deal_match_score(ranked[0], target) >= 45:
                     best = ranked[0]
                     break
-        _MC_CACHE[key] = _metacritic_from_deal(best or {})
+        return _mc_cache_put(key, _metacritic_from_deal(best or {}))
     except Exception as e:
+        # 일시적인 오류일 수 있으니 실패 결과는 캐시하지 않고 다음 수집 때 다시 조회한다.
         log.debug("CheapShark metacritic lookup failed title=%s appid=%s: %s", title, steam_appid, e)
-        _MC_CACHE[key] = (0, "")
-    return _MC_CACHE[key]
+        return (0, "")
 
 
 def _cs_deal(d, override_platform=None):
@@ -212,7 +246,7 @@ def fetch_cheapshark_deals(min_discount=75, max_pages=3):
             }).json()
         except Exception as e:
             log.warning("CheapShark page %d failed: %s", page, e)
-            break
+            raise FetchError("CheapShark fetch failed") from e
         if not deals:
             break
         for d in deals:
@@ -260,7 +294,7 @@ def _fetch_cs_store(store_id: str, min_discount=30, max_pages=3, free_only=False
             }).json()
         except Exception as e:
             log.warning("CheapShark store=%s page %d failed: %s", store_id, page, e)
-            break
+            raise FetchError(f"CheapShark store={store_id} fetch failed") from e
         if not deals:
             break
         for d in deals:
@@ -294,15 +328,12 @@ _STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 
 
 def _steam_appdetails(appid: int):
-    try:
-        data = _get(_STEAM_APPDETAILS_URL, params={"appids": appid, "cc": "us", "l": "en"}).json()
-        app_data = data.get(str(appid), {})
-        if not app_data.get("success"):
-            return None
-        return app_data.get("data")
-    except Exception as e:
-        log.debug("Steam appdetails %d failed: %s", appid, e)
+    """상세 정보. Steam이 success=false로 답하면 None, 요청이 실패하면 예외를 그대로 올린다."""
+    data = _get(_STEAM_APPDETAILS_URL, params={"appids": appid, "cc": "us", "l": "en"}).json()
+    app_data = data.get(str(appid), {})
+    if not app_data.get("success"):
         return None
+    return app_data.get("data")
 
 
 def _steam_game_dict(appid: int, detail: dict):
@@ -349,9 +380,9 @@ def _steam_game_dict(appid: int, detail: dict):
 def _fetch_steam_search_appids(max_pages: int = 5) -> list:
     try:
         from bs4 import BeautifulSoup
-    except ImportError:
+    except ImportError as e:
         log.warning("BeautifulSoup not installed; Steam search skipped")
-        return []
+        raise FetchError("BeautifulSoup not installed") from e
     appids, seen = [], set()
     for page in range(1, max_pages + 1):
         try:
@@ -386,7 +417,7 @@ def _fetch_steam_search_appids(max_pages: int = 5) -> list:
                 break
         except Exception as e:
             log.warning("Steam search page %d failed: %s", page, e)
-            break
+            raise FetchError("Steam search failed") from e
     log.info("Steam search: %d appid(s)", len(appids))
     return appids
 
@@ -397,7 +428,7 @@ def _fetch_steam_featured_appids() -> list:
         data = _get(_STEAM_FEATURED_URL, params={"cc": "us", "l": "en"}).json()
     except Exception as e:
         log.warning("Steam featuredcategories failed: %s", e)
-        return appids
+        raise FetchError("Steam featuredcategories failed") from e
     target_keys = {"specials", "coming_soon", "top_sellers", "new_releases", "free_to_play", "weekend_deals"}
     for key, val in data.items():
         if not isinstance(val, dict):
@@ -430,6 +461,15 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
     log.info("Steam: %d candidate(s) to validate", len(candidates))
 
     def _process(appid):
+        # 후보 하나의 예외가 Steam 전체(나아가 fetch_all)를 멈추지 않게 한다.
+        # 상태를 확인하지 못한 후보는 (None, True)로 돌려 기존 행을 지우지 않게 한다.
+        try:
+            return _process_candidate(appid), False
+        except Exception as e:
+            log.warning("Steam candidate %s skipped: %s", appid, e)
+            return None, True
+
+    def _process_candidate(appid):
         detail = _steam_appdetails(appid)
         if not detail:
             return None
@@ -442,15 +482,17 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
         game = _steam_game_dict(appid, detail)
         return game if game and game.get("is_free_period") else None
 
-    results = []
+    results = FetchResult()
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {executor.submit(_process, aid): aid for aid in candidates}
         for future in as_completed(futures):
-            game = future.result()
-            if game:
+            game, failed = future.result()
+            if failed:
+                results.keep_ids.add(f"steam_{futures[future]}")
+            elif game:
                 results.append(game)
 
-    log.info("Steam free: %d game(s) found", len(results))
+    log.info("Steam free: %d game(s) found, %d unchecked", len(results), len(results.keep_ids))
     return results
 
 
@@ -505,7 +547,7 @@ def fetch_epic_free():
         data = _get(_EPIC_GQL_URL, params={"locale": "en", "country": "US", "allowCountries": "US"}).json()
     except Exception as e:
         log.warning("Epic fetch failed: %s", e)
-        return []
+        raise FetchError("Epic fetch failed") from e
     elements = data.get("data", {}).get("Catalog", {}).get("searchStore", {}).get("elements", [])
     results = []
     seen_titles = set()
@@ -607,7 +649,7 @@ def fetch_gog_free():
         }).json()
     except Exception as e:
         log.warning("GOG fetch failed: %s", e)
-        return []
+        raise FetchError("GOG fetch failed") from e
     results = []
     for p in data.get("products", []):
         title = (p.get("title") or "").strip()
@@ -654,7 +696,7 @@ def fetch_indiegala_free():
         soup = BeautifulSoup(_get(_INDIEGALA_FREE_URL, html=True).text, "html.parser")
     except Exception as e:
         log.warning("IndieGala freebies fetch failed: %s", e)
-        return []
+        raise FetchError("IndieGala freebies fetch failed") from e
     results = []
     for col in soup.find_all("div", class_="products-col-inner"):
         try:
@@ -702,9 +744,9 @@ def fetch_stove_free():
     try:
         import json
         from bs4 import BeautifulSoup
-    except Exception:
+    except Exception as e:
         log.warning("BeautifulSoup not installed; STOVE skipped")
-        return []
+        raise FetchError("BeautifulSoup not installed") from e
 
     def _abs_url(url):
         if not url:
@@ -803,6 +845,8 @@ def fetch_stove_free():
         r"-100%\s+[^0-9]{0,5}([0-9][0-9,]*(?:\.[0-9]+)?)\s+[^0-9]{0,5}(0(?:\.0+)?)\b"
     )
     detail_cache = {}
+    detail_failed = object()  # 상세 페이지를 읽지 못함(무료 아님과 구분)
+    unchecked_ids = set()
 
     def _verify_detail_free_promo(session, store_url):
         if store_url in detail_cache:
@@ -811,8 +855,8 @@ def fetch_stove_free():
             html = _stove_get(session, store_url, html=True, headers=html_headers).text
         except Exception as e:
             log.warning("STOVE detail fetch failed: %s (%s)", store_url, e)
-            detail_cache[store_url] = None
-            return None
+            detail_cache[store_url] = detail_failed
+            return detail_failed
 
         text = " ".join(BeautifulSoup(html, "html.parser").stripped_strings)
         match = detail_price_re.search(text)
@@ -852,6 +896,9 @@ def fetch_stove_free():
                 if not game:
                     continue
                 verified = _verify_detail_free_promo(session, game["store_url"])
+                if verified is detail_failed:
+                    unchecked_ids.add(game["external_id"])
+                    continue
                 if not verified:
                     continue
                 game.update(verified)
@@ -866,6 +913,9 @@ def fetch_stove_free():
             if not game:
                 continue
             verified = _verify_detail_free_promo(session, game["store_url"])
+            if verified is detail_failed:
+                unchecked_ids.add(game["external_id"])
+                continue
             if not verified:
                 continue
             game.update(verified)
@@ -954,18 +1004,22 @@ def fetch_stove_free():
             log.info("STOVE free: %d game(s) found via API", len(results))
             return results
 
+    fetched_any_page = False
+    page_failed = False  # 앞 페이지를 못 읽었으면 뒤 페이지 결과는 일부만 읽은 것이다
     for page_url in page_urls:
         try:
             html = _stove_get(session, page_url, html=True, headers=html_headers).text
         except Exception as e:
             log.warning("STOVE page fetch failed: %s (%s)", page_url, e)
+            page_failed = True
             continue
+        fetched_any_page = True
 
         for payload in _extract_json_from_html(html):
             results.extend(_collect_games(payload, seen, session))
         if results:
             log.info("STOVE free: %d game(s) found via embedded JSON", len(results))
-            return results
+            return FetchResult(results, keep_ids=unchecked_ids, complete=not page_failed)
 
         soup = BeautifulSoup(html, "html.parser")
         for anchor in soup.find_all("a", href=True):
@@ -1018,6 +1072,9 @@ def fetch_stove_free():
                 image_url = image_node.get("src") or image_node.get("data-src") or image_node.get("data-lazy-src") or ""
 
             verified = _verify_detail_free_promo(session, _abs_url(href))
+            if verified is detail_failed:
+                unchecked_ids.add(external_id)
+                continue
             if not verified:
                 continue
 
@@ -1041,10 +1098,12 @@ def fetch_stove_free():
 
         if results:
             log.info("STOVE free: %d game(s) found via HTML fallback", len(results))
-            return results
+            return FetchResult(results, keep_ids=unchecked_ids, complete=not page_failed)
 
+    if not fetched_any_page:
+        raise FetchError("STOVE pages fetch failed")
     log.info("STOVE free: %d game(s) found", len(results))
-    return results
+    return FetchResult(results, keep_ids=unchecked_ids, complete=not page_failed)
 
 
 def fetch_stove_deals():
@@ -1062,17 +1121,23 @@ def _enrich_metacritic(items):
 
 
 def fetch_all():
-    data = {
-        "epic": fetch_epic_free(),
-        "steam": fetch_steam_free(),
-        "cheapshark": fetch_cheapshark_deals(),
-        "gog": fetch_gog_free(),
-        "indiegala": fetch_indiegala_deals(),
-        "indiegala_free": fetch_indiegala_free(),
-        "stove": fetch_stove_deals(),
+    """소스별로 수집한다. 실패한 소스는 값이 None이다(결과 없음인 []과 구분)."""
+    fetchers = {
+        "epic": fetch_epic_free,
+        "steam": fetch_steam_free,
+        "cheapshark": fetch_cheapshark_deals,
+        "gog": fetch_gog_free,
+        "indiegala": fetch_indiegala_deals,
+        "indiegala_free": fetch_indiegala_free,
+        "stove": fetch_stove_deals,
     }
-    for items in data.values():
-        _enrich_metacritic(items)
+    data = {}
+    for source, fetcher in fetchers.items():
+        try:
+            data[source] = _enrich_metacritic(fetcher())
+        except Exception as e:
+            log.warning("FreeGame source=%s fetch failed: %s", source, e)
+            data[source] = None
     return data
 
 

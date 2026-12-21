@@ -6,6 +6,7 @@ from sqlalchemy import desc
 from sqlalchemy import text
 
 from .setup import *
+from .source_sync import rows_to_delete
 
 
 ModelSetting = P.ModelSetting
@@ -157,18 +158,22 @@ class ModelFreeGameItem(ModelBase):
             return deleted
 
     @classmethod
-    def replace_source_items(cls, source_name, items):
+    def replace_source_items(cls, source_name, items, keep_ids=(), delete_missing=True, expired_ids=()):
+        """소스의 행을 items로 맞춘다. 지울 행은 source_sync.rows_to_delete가 정한다.
+
+        keep_ids: 이번에 상태를 확인하지 못해 지우지 않을 external_id.
+        delete_missing: False이면(일부만 읽은 결과) 목록에 없는 기존 행을 지우지 않고 저장만 한다.
+        expired_ids: 표시 기간이 지나 delete_missing과 상관없이 지울 external_id.
+        """
         with F.app.app_context():
             incoming_ids = {
                 str(item.get("external_id") or "")
                 for item in items
                 if str(item.get("external_id") or "")
             }
-            query = F.db.session.query(cls).filter_by(platform=source_name)
-            if incoming_ids:
-                query.filter(~cls.external_id.in_(incoming_ids)).delete(synchronize_session=False)
-            else:
-                query.delete(synchronize_session=False)
+            rows = F.db.session.query(cls).filter_by(platform=source_name).all()
+            for row in rows_to_delete(rows, incoming_ids, keep_ids, delete_missing, expired_ids):
+                F.db.session.delete(row)
             for item in items:
                 cls.upsert(item)
             F.db.session.commit()

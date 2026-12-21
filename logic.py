@@ -64,10 +64,49 @@ def _is_pending_notification(item, existing):
     return item.get("platform") == "epic" and bool(item.get("is_free_period")) and not was_free
 
 
+def _normalize_source(source):
+    return "indiegala" if source == "indiegala_free" else source
+
+
+SOURCE_OK = "ok"
+SOURCE_PARTIAL = "partial"
+SOURCE_FAILED = "failed"
+
+
+def _source_outcomes(results):
+    """소스별 (상태, 지우지 말아야 할 external_id) 를 돌려준다.
+
+    - failed: 수집원이 모두 실패(None). 기존 데이터를 건드리지 않는다.
+    - partial: 일부 수집원이 실패했거나 일부만 읽은 결과. 저장은 하고 삭제는 하지 않는다.
+    - ok: 다 읽었다. 결과에 없는 기존 행은 지우되 keep_ids는 남긴다.
+    IndieGala는 두 수집원(indiegala, indiegala_free)을 합쳐서 판정한다.
+    """
+    states, keep_ids = {}, {}
+    for source, items in (results or {}).items():
+        name = _normalize_source(source)
+        keep = keep_ids.setdefault(name, set())
+        if items is None:
+            states.setdefault(name, []).append(SOURCE_FAILED)
+            continue
+        keep.update(str(i) for i in getattr(items, "keep_ids", ()) if i)
+        complete = getattr(items, "complete", True)
+        states.setdefault(name, []).append(SOURCE_OK if complete else SOURCE_PARTIAL)
+    outcomes = {}
+    for name, sub_states in states.items():
+        if all(state == SOURCE_FAILED for state in sub_states):
+            state = SOURCE_FAILED
+        elif all(state == SOURCE_OK for state in sub_states):
+            state = SOURCE_OK
+        else:
+            state = SOURCE_PARTIAL
+        outcomes[name] = (state, keep_ids[name])
+    return outcomes
+
+
 def _split_source_payload(results):
     grouped = {source: [] for source in SOURCE_LABELS}
     for source, items in (results or {}).items():
-        normalized_source = "indiegala" if source == "indiegala_free" else source
+        normalized_source = _normalize_source(source)
         if normalized_source not in grouped:
             continue
         for item in items or []:
@@ -109,6 +148,11 @@ def _save_indiegala_seen(seen):
 
 
 def _filter_indiegala_items(items):
+    """표시 기간(처음 본 뒤 14일) 안의 게임만 남긴다.
+
+    돌려주는 값: (남긴 항목, 표시 기간이 지난 기존 행의 external_id). 기간이 지난 행은
+    일부만 읽은 수집에서도 지우도록 넘긴다.
+    """
     now = datetime.now()
     cutoff = now - timedelta(days=INDIEGALA_MAX_DISPLAY_DAYS)
     seen = _load_indiegala_seen()
@@ -121,6 +165,10 @@ def _filter_indiegala_items(items):
             first_seen = _parse_dt(row.created_time) or _parse_dt(row.updated_time) or now
             seen[external_id] = first_seen.isoformat()
 
+    expired_ids = {
+        external_id for external_id in existing
+        if external_id and (_parse_dt(seen.get(external_id)) or now) < cutoff
+    }
     filtered = []
     for item in items or []:
         external_id = str(item.get("external_id") or "")
@@ -138,7 +186,7 @@ def _filter_indiegala_items(items):
         filtered.append(item)
 
     _save_indiegala_seen(seen)
-    return filtered
+    return filtered, expired_ids
 
 
 def _format_game_line(game, bold_open, bold_close, escape=str):
@@ -300,8 +348,11 @@ class Logic(PluginModuleBase):
                 ModelFreeGameItem.ensure_schema()
                 enabled_sources = set(_enabled_sources())
                 results = scraper.fetch_all()
+                outcomes = _source_outcomes(results)
+                expired_ids = {}
                 grouped = _split_source_payload(results)
-                grouped["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
+                if outcomes.get("indiegala", (SOURCE_OK,))[0] != SOURCE_FAILED:
+                    grouped["indiegala"], expired_ids["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
                 fresh_free_games = []
 
                 for legacy_source in ["humble", "fanatical", "gmg", "directgames"]:
@@ -309,6 +360,12 @@ class Logic(PluginModuleBase):
 
                 for source, items in grouped.items():
                     if source not in enabled_sources:
+                        continue
+                    state, keep_ids = outcomes.get(source, (SOURCE_OK, set()))
+                    if state == SOURCE_FAILED:
+                        # 실패와 "무료 게임 없음"을 구분해, 실패한 소스의 기존 데이터는 그대로 둔다.
+                        ModelFetchLog(source, "error", "fetch failed", 0).save()
+                        logger.warning("FreeGame source=%s fetch failed: kept existing items", source)
                         continue
                     existing = {
                         row[0]: (bool(row[1]), bool(row[2]))
@@ -323,8 +380,10 @@ class Logic(PluginModuleBase):
                     for item in items:
                         external_id = str(item.get("external_id") or "")
                         item["is_new"] = _is_pending_notification(item, existing.get(external_id))
-                    ModelFreeGameItem.replace_source_items(source, items)
-                    ModelFetchLog(source, "ok", "", len(items)).save()
+                    ModelFreeGameItem.replace_source_items(
+                        source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
+                        expired_ids=expired_ids.get(source, ()))
+                    ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)
 
