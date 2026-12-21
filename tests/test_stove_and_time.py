@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from _stubs import load_scraper
+from _stubs import load_model, load_scraper
 
 scraper = load_scraper()
 
@@ -157,6 +157,18 @@ class 시간_변환_공통_유틸(unittest.TestCase):
             games = scraper.fetch_epic_free()
         # Then
         self.assertEqual(self.timeutil.format_utc_iso(games[0]["free_end"]), "2026-12-25T16:00:00Z")
+
+    def test_upsert는_free_end를_UTC_Z_형식으로_저장한다(self):
+        # Given: Epic 수집처럼 tz가 있는 종료 시각을 가진 항목
+        model, session = load_model()
+        data = {"external_id": "e1", "platform": "epic", "title": "Free Epic",
+                "free_end": self.timeutil.parse_iso("2026-12-25T16:00:00.000Z")}
+        # When
+        row = model.ModelFreeGameItem.upsert(data)
+        # Then
+        self.assertEqual(row.free_end, "2026-12-25T16:00:00Z")
+        self.assertEqual(session.added, [row])
+        self.assertEqual(model.ModelFreeGameItem.upsert(dict(data, free_end=None)).free_end, "")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
