@@ -17,6 +17,21 @@ if [ "$latest" != "$source_sha" ]; then
 fi
 
 cd "$dst"
+# main에 직접 들어간 커밋이 있으면 덮어쓰지 않고 멈춘다(덮어쓰면 그 변경이 설치본에서 사라진다).
+# main의 최신 커밋은 이 스크립트의 배포 커밋이나 전환·복구 때 넣은 커밋처럼 제목이 "publish: "로 시작해야 한다.
+head_subject=$(git log -1 --format=%s)
+case "$head_subject" in
+  "publish: "*) ;;
+  *)
+    echo "::error::main의 최신 커밋이 배포 커밋이 아닙니다: ${head_subject}"
+    echo "main에 직접 넣은 변경을 dev로 옮긴 뒤, main에서 아래를 실행하고 최신 dev의 publish-main 실행을 다시 돌려 주세요."
+    echo "  git switch main && git pull --ff-only"
+    echo "  git rm -rq --ignore-unmatch .github tests"
+    echo "  git commit --allow-empty -m \"publish: 직접 변경을 dev로 옮김\""
+    echo "  git push origin main"
+    exit 1
+    ;;
+esac
 # main의 추적 파일을 모두 지우고 dev 커밋의 추적 파일로 바꾼 뒤, 배포에서 뺄 폴더를 지운다.
 git rm -rq --ignore-unmatch .
 git -C "$src" archive --format=tar "$source_sha" | tar -x -C .
