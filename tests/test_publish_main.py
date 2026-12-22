@@ -40,6 +40,8 @@ class main_반영(unittest.TestCase):
         git(seed, "commit", "-qm", "v1")
         git(seed, "push", "-q", "origin", "HEAD:main", "HEAD:dev")
         self.seed = seed
+        # 전환 상태: 지금 main처럼 최신 커밋이 "publish: "로 시작하는 배포 커밋이다.
+        self.commit_on_main("publish: dev 첫 반영", remove_github=True)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -64,6 +66,25 @@ class main_반영(unittest.TestCase):
         git(src, "fetch", "-q", "origin", sha)
         return subprocess.run(["bash", SCRIPT, os.path.basename(src), os.path.basename(dst), sha],
                               cwd=self.tmp, capture_output=True, text=True, env=GIT_ENV)
+
+    def commit_on_main(self, subject, remove_github=False, files=("hotfix.py",)):
+        self.main_works = getattr(self, "main_works", 0) + 1
+        work = self.clone(f"main-work-{self.main_works}", "main")
+        if remove_github:
+            git(work, "rm", "-rq", "--ignore-unmatch", ".github", "tests")
+        else:
+            for name in files:
+                write(os.path.join(work, name), "x\n")
+            git(work, "add", "-A")
+        git(work, "commit", "-q", "--allow-empty", "-m", subject)
+        git(work, "push", "-q", "origin", "HEAD:main")
+        return git(work, "rev-parse", "HEAD")
+
+    def move_hotfix_to_dev(self):
+        write(os.path.join(self.seed, "hotfix.py"), "x\n")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "fix: 직접 변경을 dev로 옮김")
+        git(self.seed, "push", "-q", "origin", "HEAD:dev")
 
     def main_files(self):
         return sorted(git(self.origin, "ls-tree", "-r", "--name-only", "main").splitlines())
@@ -101,6 +122,65 @@ class main_반영(unittest.TestCase):
         again = self.publish(git(self.seed, "rev-parse", "HEAD"))
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(git(self.origin, "rev-parse", "main"), before)
+
+
+    def test_dev에서_지운_파일은_main에서도_지운다(self):
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        git(self.seed, "rm", "-q", "seed.db")
+        git(self.seed, "commit", "-qm", "remove seed")
+        git(self.seed, "push", "-q", "origin", "HEAD:dev")
+        result = self.publish(git(self.seed, "rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.main_files(), [".gitignore", "logic.py"])
+
+    def assert_직접_커밋이면_멈춘다(self, files):
+        # Given: 배포 커밋 뒤에 main에 직접 넣은 커밋이 있다
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        direct = self.commit_on_main("fix: main에 직접 머지", files=files)
+        sha = self.advance_dev("v2\n")
+        # When
+        result = self.publish(sha)
+        # Then: 덮어쓰지 않고 실패하며 복구 방법을 알려 준다
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("fix: main에 직접 머지", output)
+        self.assertIn("publish: ", output)
+        self.assertEqual(git(self.origin, "rev-parse", "main"), direct)
+
+    def test_main에_직접_커밋이_있으면_덮어쓰지_않고_멈춘다(self):
+        self.assert_직접_커밋이면_멈춘다(("hotfix.py",))
+
+    def test_직접_커밋으로_github가_다시_들어와도_멈춘다(self):
+        self.assert_직접_커밋이면_멈춘다((".github/workflows/test.yml", "hotfix.py"))
+
+    def test_배포_커밋을_되돌린_커밋이_있으면_멈춘다(self):
+        # Given: 배포 커밋을 git revert 했다(제목이 'Revert "publish: …"')
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        self.assertEqual(self.publish(self.advance_dev("v2\n")).returncode, 0)
+        work = self.clone("revert-work", "main")
+        git(work, "revert", "--no-edit", "HEAD")
+        git(work, "push", "-q", "origin", "HEAD:main")
+        reverted = git(work, "rev-parse", "HEAD")
+        # When
+        result = self.publish(self.advance_dev("v3\n"))
+        # Then
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(git(self.origin, "rev-parse", "main"), reverted)
+
+    def test_변경을_dev로_옮기고_publish_커밋을_넣으면_다시_반영한다(self):
+        # Given: 직접 커밋(.github 포함)으로 막힌 뒤, 변경을 dev로 옮겼다
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        self.commit_on_main("fix: main에 직접 머지", files=(".github/workflows/test.yml", "hotfix.py"))
+        self.move_hotfix_to_dev()
+        # When: 안내대로 main에서 .github·tests를 빼고 "publish: " 커밋을 넣은 뒤 반영한다
+        self.commit_on_main("publish: 직접 변경을 dev로 옮김", remove_github=True)
+        result = self.publish(self.advance_dev("v2\n"))
+        # Then: 반영 커밋은 워크플로 파일을 건드리지 않고, main에는 옮긴 변경이 있다
+        self.assertEqual(result.returncode, 0, result.stderr)
+        changed = git(self.origin, "diff", "--name-only", "main~1", "main").splitlines()
+        self.assertFalse([name for name in changed if name.startswith(".github/")])
+        self.assertEqual(self.main_files(), [".gitignore", "hotfix.py", "logic.py", "seed.db"])
+        self.assertEqual(git(self.origin, "show", "main:logic.py"), "v2")
 
 
 if __name__ == "__main__":
