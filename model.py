@@ -6,6 +6,7 @@ from sqlalchemy import desc
 from sqlalchemy import text
 
 from .setup import *
+from .notifier import failed_labels, game_key, join_channels, split_channels
 from .source_sync import rows_to_delete
 from .timeutil import format_utc_iso
 
@@ -37,6 +38,9 @@ class ModelFreeGameItem(ModelBase):
     metacritic_url = db.Column(db.String)
     genres_json = db.Column(db.Text)
     notified = db.Column(db.Boolean)
+    # 채널별 알림 상태("discord,telegram"). notified는 모든 채널이 보냈거나 실패로 멈추면 True다.
+    notify_sent = db.Column(db.String)
+    notify_failed = db.Column(db.String)
 
     def __init__(self):
         now = datetime.now()
@@ -71,6 +75,7 @@ class ModelFreeGameItem(ModelBase):
             "metacritic_url": self.metacritic_url,
             "genres": self.genres,
             "is_new": is_new,
+            "notify_failed": failed_labels(self.notify_failed),
             "created_time": self.created_time.strftime("%Y-%m-%d %H:%M:%S") if self.created_time else "",
             "updated_time": self.updated_time.strftime("%Y-%m-%d %H:%M:%S") if self.updated_time else "",
         }
@@ -86,7 +91,14 @@ class ModelFreeGameItem(ModelBase):
             row.external_id = str(data.get("external_id") or "")
             row.platform = str(data.get("platform") or "")
             row.notified = False
+            row.notify_sent = ""
+            row.notify_failed = ""
             F.db.session.add(row)
+        if data.get("reset_notify"):
+            # Epic 예정 게임이 무료로 열려 다시 알릴 때는 이전 채널 기록부터 지운다.
+            row.notified = False
+            row.notify_sent = ""
+            row.notify_failed = ""
         row.title = str(data.get("title") or "")
         row.image_url = str(data.get("image_url") or "")
         row.store_url = str(data.get("store_url") or "")
@@ -126,6 +138,10 @@ class ModelFreeGameItem(ModelBase):
                         # 조건 없이 전부 1로 채워도 안전하다(신규 배포 직전까지 있던 게임은
                         # "이미 알림 나간 것"으로 간주해 배포 직후 알림 폭탄을 막는다).
                         conn.execute(text(f"UPDATE {cls.__tablename__} SET notified = 1"))
+                    if "notify_sent" not in columns:
+                        conn.execute(text(f"ALTER TABLE {cls.__tablename__} ADD COLUMN notify_sent VARCHAR DEFAULT ''"))
+                    if "notify_failed" not in columns:
+                        conn.execute(text(f"ALTER TABLE {cls.__tablename__} ADD COLUMN notify_failed VARCHAR DEFAULT ''"))
             except Exception:
                 P.logger.exception("ff_freegame schema migration failed")
 
@@ -204,6 +220,49 @@ class ModelFreeGameItem(ModelBase):
                 F.db.session.query(cls).filter_by(
                     external_id=external_id, platform=platform
                 ).update({cls.notified: True}, synchronize_session=False)
+            F.db.session.commit()
+
+    @classmethod
+    def _find(cls, item):
+        platform, external_id = game_key(item)
+        if not external_id:
+            return None
+        return F.db.session.query(cls).filter_by(external_id=external_id, platform=platform).first()
+
+    @classmethod
+    def notify_channel_state(cls, items):
+        """{(platform, external_id): (보낸 채널 집합, 실패로 멈춘 채널 집합)}. 행이 없는 게임은 빠진다."""
+        with F.app.app_context():
+            state = {}
+            for item in items:
+                row = cls._find(item)
+                if row is not None:
+                    state[game_key(item)] = (split_channels(row.notify_sent), split_channels(row.notify_failed))
+            return state
+
+    @classmethod
+    def add_notify_channel(cls, items, channel, kind):
+        """kind="sent"면 보낸 채널에, "failed"면 실패로 멈춘 채널에 channel을 더한다."""
+        column = "notify_sent" if kind == "sent" else "notify_failed"
+        with F.app.app_context():
+            for item in items:
+                row = cls._find(item)
+                if row is not None:
+                    setattr(row, column, join_channels(split_channels(getattr(row, column)) | {channel}))
+            F.db.session.commit()
+
+    @classmethod
+    def finish_notified(cls, items, channels):
+        """지금 설정된 모든 채널이 보냈거나 실패로 멈춘 게임을 알림 처리한다."""
+        channels = set(channels)
+        with F.app.app_context():
+            for item in items:
+                row = cls._find(item)
+                if row is None:
+                    continue
+                done = split_channels(row.notify_sent) | split_channels(row.notify_failed)
+                if channels <= done:
+                    row.notified = True
             F.db.session.commit()
 
     @classmethod
