@@ -153,6 +153,12 @@ def _seen_entry(value):
     return {"first": value, "last": value, "notified": False}
 
 
+def _seen_from_row(row, now):
+    """기록이 없는 기존 행의 표시 기록. 처음 본 시각은 행을 만든 시각으로 본다."""
+    first_seen = (parse_local(row.created_time) or parse_local(row.updated_time) or now).isoformat()
+    return {"first": first_seen, "last": first_seen, "notified": False}
+
+
 def _save_indiegala_seen(seen):
     """마지막으로 본 지 180일이 지난 기록만 지우고 저장한다. 계속 게시 중인 게임의 기록은 남는다."""
     cutoff = datetime.now() - timedelta(days=INDIEGALA_SEEN_KEEP_DAYS)
@@ -184,8 +190,7 @@ def _filter_indiegala_items(items):
         if not external_id:
             continue
         if external_id not in seen:
-            first_seen = (parse_local(row.created_time) or parse_local(row.updated_time) or now).isoformat()
-            seen[external_id] = {"first": first_seen, "last": first_seen, "notified": False}
+            seen[external_id] = _seen_from_row(row, now)
         if row.notified:
             seen[external_id]["notified"] = True
 
@@ -214,6 +219,26 @@ def _save_indiegala_seen_after_notify(seen):
         if row.notified and row.external_id in seen:
             seen[row.external_id]["notified"] = True
     _save_indiegala_seen(seen)
+
+
+def _remember_notified_indiegala_rows():
+    """IndieGala를 끈 수집에서, 지워질 행 중 알림 처리된 게임만 표시 기록에 notified로 남긴다.
+
+    옮길 것이 없으면 저장하지 않는다(꺼 둔 동안에는 새 게임을 기록하지 않는다).
+    """
+    seen = {key: _seen_entry(value) for key, value in _load_indiegala_seen().items()}
+    changed = False
+    for row in F.db.session.query(ModelFreeGameItem).filter_by(platform="indiegala").all():
+        if not (row.notified and row.external_id):
+            continue
+        entry = seen.get(row.external_id)
+        if entry is None:
+            entry = seen[row.external_id] = _seen_from_row(row, datetime.now())
+        if not entry["notified"]:
+            entry["notified"] = True
+            changed = True
+    if changed:
+        _save_indiegala_seen(seen)
 
 
 def _format_game_line(game, bold_open, bold_close, escape=str, max_len=None):
@@ -547,6 +572,9 @@ class Logic(PluginModuleBase):
 
                 disabled_sources = [source for source in SOURCE_LABELS if source not in enabled_sources]
                 if disabled_sources:
+                    if "indiegala" in disabled_sources:
+                        # 행을 지우기 전에 알림 완료를 기록에 옮겨, 다시 켰을 때 같은 게임을 다시 알리지 않게 한다.
+                        _remember_notified_indiegala_rows()
                     ModelFreeGameItem.delete_not_in_sources(enabled_sources)
 
                 logger.info("FreeGame fetch completed: free_candidates=%d enabled_sources=%d", len(fresh_free_games), len(enabled_sources))

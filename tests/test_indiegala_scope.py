@@ -172,6 +172,23 @@ class IndieGala_꺼짐_켜짐(수집_환경):
         self.assertTrue(saved[0]["notified_before"])
         self.assertFalse(saved[0]["is_new"])
 
+    def test_출처를_끄는_수집에서_지워지는_행의_알림_완료를_기록에_옮긴다(self):
+        # Given: 알림 처리된 행이 있지만 기록은 아직 notified=False다(재시도로 뒤늦게 성공 등)
+        first = (datetime.now() - timedelta(days=2)).isoformat()
+        seen = {"a": {"first": first, "last": first, "notified": False}}
+        # When: 출처를 끄고 수집해 행이 지워진다
+        self.run_scheduler(self.results(), rows=[row("a", notified=True)], seen=seen, disabled={"indiegala"})
+        # Then: 지우기 전에 알림 완료가 기록에 남고, 14일 안에 다시 켜면 알리지 않는다
+        self.assertTrue(self.saved_seen[-1]["a"]["notified"])
+        self.run_scheduler(self.results(indiegala=[ig("a")]), seen=self.saved_seen[-1])
+        saved = self.items.replaced["indiegala"]
+        self.assertTrue(saved[0]["notified_before"])
+        self.assertFalse(saved[0]["is_new"])
+
+    def test_출처를_끈_수집에서_옮길_알림_완료가_없으면_기록을_저장하지_않는다(self):
+        self.run_scheduler(self.results(), rows=[row("b", notified=False)], disabled={"indiegala"})
+        self.assertEqual(self.saved_seen, [])
+
     def test_DB_저장이_실패하면_표시_기록을_저장하지_않는다(self):
         def broken(*args, **kwargs):
             raise RuntimeError("database is locked")
