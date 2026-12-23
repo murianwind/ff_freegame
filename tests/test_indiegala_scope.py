@@ -100,7 +100,7 @@ class 수집_환경(unittest.TestCase):
                 mock.patch.object(logic, "_load_indiegala_seen", lambda: dict(seen or {})), \
                 mock.patch.object(logic, "_save_indiegala_seen", self.saved_seen.append), \
                 mock.patch.object(logic.scraper, "fetch_all", fetch_all, create=True):
-            logic.Logic.scheduler_function(None)
+            logic.Logic.scheduler_function(types.SimpleNamespace(_notify=lambda games: None))
 
     @staticmethod
     def results(**overrides):
@@ -131,7 +131,7 @@ class IndieGala_꺼짐_켜짐(수집_환경):
     def test_저장했던_게임이_한_번_빠졌다가_14일_안에_다시_나오면_다시_저장하되_다시_알리지는_않는다(self):
         # Given: 3일 전에 저장했고, 지난 수집에서 빠져 DB 행이 지워졌다
         first = (datetime.now() - timedelta(days=3)).isoformat()
-        seen = {"a": {"first": first, "last": first, "stored": True}}
+        seen = {"a": {"first": first, "last": first, "notified": True}}
         # When
         self.run_scheduler(self.results(indiegala=[ig("a")]), seen=seen)
         # Then
@@ -140,10 +140,45 @@ class IndieGala_꺼짐_켜짐(수집_환경):
         self.assertFalse(saved[0]["is_new"])
         self.assertTrue(saved[0]["notified_before"])
 
-    def test_저장한_뒤에만_표시_기록에_저장됨을_남긴다(self):
-        self.run_scheduler(self.results(indiegala=[ig("a")]))
-        self.assertEqual(len(self.saved_seen), 1)
-        self.assertTrue(self.saved_seen[0]["a"]["stored"])
+    def test_알림이_끝난_게임만_표시_기록에_알림_완료로_남긴다(self):
+        # Given: 알림이 끝난 게임 a와 아직 보내지 못한 게임 b가 저장돼 있다
+        rows = [row("a", notified=True), row("b", notified=False)]
+        # When
+        self.run_scheduler(self.results(indiegala=[ig("a"), ig("b")]), rows=rows)
+        # Then
+        self.assertTrue(self.saved_seen[-1]["a"]["notified"])
+        self.assertFalse(self.saved_seen[-1]["b"]["notified"])
+
+    def test_예전_형식_기록이_있는_저장된_게임이_빠졌다가_다시_나와도_다시_알리지_않는다(self):
+        # Given: 예전 코드가 남긴 문자열 기록과 알림이 끝난 DB 행이 있다
+        seen = {"a": (datetime.now() - timedelta(days=2)).isoformat()}
+        # When: 업그레이드 후 첫 수집에서 빠지고(행 삭제), 다음 수집에 다시 나온다
+        self.run_scheduler(self.results(), rows=[row("a", notified=True)], seen=seen)
+        self.run_scheduler(self.results(indiegala=[ig("a")]), seen=self.saved_seen[-1])
+        # Then
+        saved = self.items.replaced["indiegala"]
+        self.assertTrue(saved[0]["notified_before"])
+        self.assertFalse(saved[0]["is_new"])
+
+    def test_출처를_껐다가_14일_안에_다시_켜면_다시_저장하되_알리지_않는다(self):
+        # Given: 알린 게임이 저장돼 있다
+        self.run_scheduler(self.results(indiegala=[ig("a")]), rows=[row("a", notified=True)])
+        seen = self.saved_seen[-1]
+        # When: 출처를 꺼서 행이 지워진 뒤 다시 켠다
+        self.run_scheduler(self.results(), disabled={"indiegala"}, seen=seen)
+        self.run_scheduler(self.results(indiegala=[ig("a")]), seen=seen)
+        # Then
+        saved = self.items.replaced["indiegala"]
+        self.assertTrue(saved[0]["notified_before"])
+        self.assertFalse(saved[0]["is_new"])
+
+    def test_DB_저장이_실패하면_표시_기록을_저장하지_않는다(self):
+        def broken(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        with mock.patch.object(_Items, "replace_source_items", broken):
+            self.run_scheduler(self.results(indiegala=[ig("a")]))
+        self.assertEqual(self.saved_seen, [])
 
 
 class IndieGala_표시_기록_정리(unittest.TestCase):

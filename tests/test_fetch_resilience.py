@@ -394,8 +394,8 @@ class IndieGala_표시_기간(unittest.TestCase):
     def test_처음_본_지_14일이_지난_기존_행은_결과에서_빼고_만료_대상으로_알린다(self):
         # Given: 15일 전에 처음 본 게임과 3일 전에 처음 본 게임이 저장돼 있고 둘 다 다시 수집됐다
         now = datetime.now()
-        rows = [types.SimpleNamespace(external_id="ig_old", created_time=now, updated_time=now),
-                types.SimpleNamespace(external_id="ig_new", created_time=now, updated_time=now)]
+        rows = [types.SimpleNamespace(external_id="ig_old", created_time=now, updated_time=now, notified=True),
+                types.SimpleNamespace(external_id="ig_new", created_time=now, updated_time=now, notified=True)]
         seen = {"ig_old": (now - timedelta(days=15)).isoformat(), "ig_new": (now - timedelta(days=3)).isoformat()}
         fake_F = types.SimpleNamespace(db=types.SimpleNamespace(
             session=types.SimpleNamespace(query=lambda *a: _Query(rows))))

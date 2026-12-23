@@ -143,11 +143,14 @@ def _load_indiegala_seen():
 
 
 def _seen_entry(value):
-    """표시 기록 하나를 {"first", "last", "stored"}로 읽는다. 예전 형식(처음 본 시각 문자열)도 받는다."""
+    """표시 기록 하나를 {"first", "last", "notified"}로 읽는다. 예전 형식(처음 본 시각 문자열)도 받는다.
+
+    notified: 이 게임의 DB 행이 알림 처리된 것을 본 적이 있다. 행이 지워졌다가 다시 저장될 때 다시 알리지 않는 근거다.
+    """
     if isinstance(value, dict):
         first = value.get("first") or value.get("last")
-        return {"first": first, "last": value.get("last") or first, "stored": bool(value.get("stored"))}
-    return {"first": value, "last": value, "stored": False}
+        return {"first": first, "last": value.get("last") or first, "notified": bool(value.get("notified"))}
+    return {"first": value, "last": value, "notified": False}
 
 
 def _save_indiegala_seen(seen):
@@ -165,9 +168,9 @@ def _filter_indiegala_items(items):
     """표시 기간(처음 본 뒤 14일) 안의 게임만 남긴다.
 
     돌려주는 값: (남긴 항목, 표시 기간이 지난 기존 행의 external_id, 갱신한 표시 기록).
-    기간이 지난 행은 일부만 읽은 수집에서도 지우도록 넘긴다. 표시 기록은 저장이 끝난 뒤
-    _mark_indiegala_stored로 표시해 저장하므로, 여기서는 저장하지 않는다.
-    이미 저장했던 게임(stored)이 DB에서 지워졌다가 다시 나오면 다시 저장하되 notified_before로
+    기간이 지난 행은 일부만 읽은 수집에서도 지우도록 넘긴다. 표시 기록은 저장과 알림이 끝난 뒤
+    _save_indiegala_seen_after_notify로 저장하므로, 여기서는 저장하지 않는다.
+    알림이 끝났던 게임(notified)이 DB에서 지워졌다가 다시 나오면 다시 저장하되 notified_before로
     표시해 같은 게임을 다시 알리지 않는다.
     """
     now = datetime.now()
@@ -178,9 +181,13 @@ def _filter_indiegala_items(items):
         for row in F.db.session.query(ModelFreeGameItem).filter_by(platform="indiegala").all()
     }
     for external_id, row in existing.items():
-        if external_id and external_id not in seen:
+        if not external_id:
+            continue
+        if external_id not in seen:
             first_seen = (parse_local(row.created_time) or parse_local(row.updated_time) or now).isoformat()
-            seen[external_id] = {"first": first_seen, "last": first_seen, "stored": True}
+            seen[external_id] = {"first": first_seen, "last": first_seen, "notified": False}
+        if row.notified:
+            seen[external_id]["notified"] = True
 
     expired_ids = {
         external_id for external_id in existing
@@ -191,21 +198,21 @@ def _filter_indiegala_items(items):
         external_id = str(item.get("external_id") or "")
         if not external_id:
             continue
-        entry = seen.get(external_id) or {"first": now.isoformat(), "stored": False}
-        seen[external_id] = {"first": entry["first"], "last": now.isoformat(), "stored": entry["stored"]}
+        entry = seen.get(external_id) or {"first": now.isoformat(), "notified": False}
+        seen[external_id] = {"first": entry["first"], "last": now.isoformat(), "notified": entry["notified"]}
         if (parse_local(entry["first"]) or now) < cutoff:
             continue
-        if entry["stored"] and external_id not in existing:
+        if entry["notified"] and external_id not in existing:
             item["notified_before"] = True
         filtered.append(item)
     return filtered, expired_ids, seen
 
 
-def _mark_indiegala_stored(seen, items):
-    for item in items:
-        external_id = str(item.get("external_id") or "")
-        if external_id in seen:
-            seen[external_id]["stored"] = True
+def _save_indiegala_seen_after_notify(seen):
+    """알림까지 끝난 뒤 DB 행의 알림 상태를 표시 기록에 옮겨 저장한다."""
+    for row in F.db.session.query(ModelFreeGameItem).filter_by(platform="indiegala").all():
+        if row.notified and row.external_id in seen:
+            seen[row.external_id]["notified"] = True
     _save_indiegala_seen(seen)
 
 
@@ -534,9 +541,6 @@ class Logic(PluginModuleBase):
                         ModelFreeGameItem.replace_source_items(
                             source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
                             expired_ids=expired_ids.get(source, ()))
-                    if source == "indiegala" and indiegala_seen is not None:
-                        # 표시 기록은 DB 저장이 끝난 뒤에 남긴다. 저장이 실패하면 다음 수집에서 새 게임으로 다시 본다.
-                        _mark_indiegala_stored(indiegala_seen, items)
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)
@@ -549,6 +553,9 @@ class Logic(PluginModuleBase):
                 ModelFetchLog("all", "ok", f"free_candidates={len(fresh_free_games)} enabled_sources={len(enabled_sources)}", len(fresh_free_games)).save()
                 ModelSetting.set("last_fetch_finished", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
                 self._notify(fresh_free_games)
+                if indiegala_seen is not None:
+                    # 표시 기록은 DB 저장과 알림이 끝난 뒤에 남긴다. 저장이 실패하면 기록도 남기지 않는다.
+                    _save_indiegala_seen_after_notify(indiegala_seen)
         except Exception as e:
             logger.error("Exception:%s", e)
             logger.error(traceback.format_exc())
