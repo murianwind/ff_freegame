@@ -212,7 +212,6 @@ def _cs_deal(d, override_platform=None):
         "current_price": curr,
         "discount_pct": disc,
         "is_free_period": is_free_period,
-        "free_start": None,
         "free_end": None,
         "genres": [],
         "rating": rating,
@@ -342,7 +341,7 @@ def _steam_game_dict(appid: int, detail: dict):
         "current_price":  current,
         "discount_pct":   discount,
         "is_free_period": True,
-        "free_start": None, "free_end": None,
+        "free_end": None,
         "genres":         genres,
         "rating": 0.0, "rating_count": rec.get("total", 0),
         "metacritic_score": mc_score,
@@ -534,7 +533,6 @@ def fetch_epic_free():
         divisor = 10 ** decimals
         original = (price_info.get("originalPrice") or 0) / divisor
         disc_price = (price_info.get("discountPrice") or price_info.get("originalPrice") or 0) / divisor
-        free_start = None
         free_end = None
         is_free_now = False
         active_disc_pct = None
@@ -544,7 +542,6 @@ def fetch_epic_free():
                 pct = ds.get("discountPercentage", 100)
                 if pct == 0:
                     is_free_now = True
-                    free_start = parse_iso(o.get("startDate"))
                     free_end = parse_iso(o.get("endDate"))
                     break
                 active_disc_pct = pct
@@ -554,7 +551,6 @@ def fetch_epic_free():
                 ds = o.get("discountSetting", {})
                 if ds.get("discountType") == "PERCENTAGE" and ds.get("discountPercentage", 100) == 0:
                     is_upcoming_free = True
-                    free_start = parse_iso(o.get("startDate"))
                     free_end = parse_iso(o.get("endDate"))
                     break
         if not is_free_now and not is_upcoming_free:
@@ -585,7 +581,6 @@ def fetch_epic_free():
             "current_price": current_price,
             "discount_pct": discount_pct,
             "is_free_period": is_free_now,
-            "free_start": free_start,
             "free_end": free_end,
             "genres": genres,
             "rating": 0.0,
@@ -646,8 +641,7 @@ def fetch_gog_free():
             "current_price": 0.0,
             "discount_pct": 100 if orig > 0 else 0,
             "is_free_period": True,
-            "free_start": None,
-            "free_end": None,
+                "free_end": None,
             "genres": [g.get("name", "") for g in (p.get("genres") or [])],
             "rating": float(p.get("reviewsRating") or 0),
             "rating_count": int(p.get("reviewsCount") or 0),
@@ -697,8 +691,7 @@ def fetch_indiegala_free():
                 "current_price": 0.0,
                 "discount_pct": 100,
                 "is_free_period": True,
-                "free_start": None,
-                "free_end": None,
+                        "free_end": None,
                 "genres": [],
                 "rating": 0.0,
                 "rating_count": 0,
@@ -779,7 +772,6 @@ def _stove_game(game_id, title, image_url, store_url, original_price, discount_p
         "current_price": 0.0,
         "discount_pct": discount_pct,
         "is_free_period": True,
-        "free_start": None,
         "free_end": None,
         "genres": [],
         "rating": 0.0,
