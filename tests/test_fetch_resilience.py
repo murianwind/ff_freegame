@@ -201,6 +201,31 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
         self.assertTrue(saved["is_new"])
         self.assertTrue(saved["reset_notify"])
 
+    def test_예정_알림이_일부_채널만_나간_Epic_게임이_무료로_열려도_채널_기록을_지우고_재시도를_취소한다(self):
+        # Given: 예정 알림이 한 채널만 성공해 notified=False로 남은 Epic 게임
+        epic = {"external_id": "e1", "platform": "epic", "title": "E", "is_free_period": True, "current_price": 0.0}
+        items = _Items()
+        cancelled = []
+        fake_F = types.SimpleNamespace(
+            app=types.SimpleNamespace(app_context=contextlib.nullcontext),
+            db=types.SimpleNamespace(session=types.SimpleNamespace(
+                query=lambda *a: _Query([("e1", False, False)], platform="epic"))),
+        )
+        queue = types.SimpleNamespace(cancel=lambda game: cancelled.append(game["external_id"]))
+        with mock.patch.object(logic, "F", fake_F), \
+                mock.patch.object(logic, "ModelFreeGameItem", items), \
+                mock.patch.object(logic, "ModelSetting", _Settings()), \
+                mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
+                mock.patch.object(logic, "_retry_queue", queue), \
+                mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
+                mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
+                mock.patch.object(logic.scraper, "fetch_all", lambda *a: self.empty_results(epic=[epic]), create=True):
+            logic.Logic.scheduler_function(None)
+        saved = items.replaced["epic"][0]
+        self.assertTrue(saved["is_new"])
+        self.assertTrue(saved["reset_notify"])
+        self.assertEqual(cancelled, ["e1"])
+
     def test_IndieGala_한쪽_수집원만_실패하면_성공한_쪽은_저장하고_삭제는_하지_않는다(self):
         # Given: CheapShark 경유 IndieGala는 성공(무료 1개), freebies 페이지는 실패
         ig = {"external_id": "cs_1_30", "platform": "indiegala", "title": "I",

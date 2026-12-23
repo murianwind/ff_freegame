@@ -59,36 +59,54 @@ class RetryQueue:
         self.delays = tuple(delays)
         self._timer_factory = timer_factory
         self._lock = threading.Lock()
-        self._pending = set()
+        # (채널, 게임 키) -> 그 재시도의 표식. 취소하거나 새로 잡으면 표식이 바뀌어 옛 타이머는 그 게임을 건너뛴다.
+        self._pending = {}
 
     def is_pending(self, channel, game):
         with self._lock:
             return (channel, game_key(game)) in self._pending
 
-    def schedule(self, channel, games, resend, give_up, attempt=0):
+    def cancel(self, game):
+        """모든 채널에서 이 게임의 재시도를 취소한다(이미 잡힌 타이머가 돌아도 보내지 않는다)."""
+        key = game_key(game)
+        with self._lock:
+            for pending in [pending for pending in self._pending if pending[1] == key]:
+                del self._pending[pending]
+
+    def schedule(self, channel, games, resend, give_up):
         if not games:
             return
-        with self._lock:
-            self._pending.update((channel, game_key(game)) for game in games)
-        self._timer_factory(self.delays[attempt], self._run, channel, list(games), resend, give_up, attempt)
-
-    def _release(self, channel, games):
+        token = object()
         with self._lock:
             for game in games:
-                self._pending.discard((channel, game_key(game)))
+                self._pending[(channel, game_key(game))] = token
+        self._timer_factory(self.delays[0], self._run, channel, list(games), resend, give_up, 0, token)
 
-    def _run(self, channel, games, resend, give_up, attempt):
+    def _still_pending(self, channel, games, token):
+        with self._lock:
+            return [game for game in games if self._pending.get((channel, game_key(game))) is token]
+
+    def _release(self, channel, games, token):
+        with self._lock:
+            for game in games:
+                if self._pending.get((channel, game_key(game))) is token:
+                    del self._pending[(channel, game_key(game))]
+
+    def _run(self, channel, games, resend, give_up, attempt, token):
+        games = self._still_pending(channel, games, token)
+        if not games:
+            return
         try:
             failed = list(resend(channel, games) or [])
         except Exception:
             log.exception("FreeGame %s notification retry raised", channel)
             failed = list(games)
         failed_keys = {game_key(game) for game in failed}
-        self._release(channel, [game for game in games if game_key(game) not in failed_keys])
+        self._release(channel, [game for game in games if game_key(game) not in failed_keys], token)
         if not failed:
             return
         if attempt + 1 < len(self.delays):
-            self._timer_factory(self.delays[attempt + 1], self._run, channel, failed, resend, give_up, attempt + 1)
+            self._timer_factory(self.delays[attempt + 1], self._run, channel, failed, resend, give_up, attempt + 1, token)
             return
         # 실패로 기록이 끝날 때까지 대기 표시를 남겨 두어, 그사이 수집이 같은 채널로 다시 보내지 않게 한다.
         try:
@@ -96,8 +114,7 @@ class RetryQueue:
         except Exception:
             log.exception("FreeGame %s notification give-up handling raised", channel)
         finally:
-            self._release(channel, failed)
-
+            self._release(channel, failed, token)
 
 CHANNEL_LABELS = {"discord": "Discord", "telegram": "Telegram"}
 

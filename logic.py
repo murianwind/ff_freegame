@@ -55,6 +55,14 @@ def _is_free_now(item, source):
     return bool(item.get("is_free_period")) or float(item.get("current_price") or 0) == 0
 
 
+def _is_epic_free_transition(item, existing):
+    """예정 상태로 저장된 Epic 게임이 이제 무료 진행 중으로 바뀌었는지."""
+    if existing is None or item.get("platform") != "epic":
+        return False
+    _, was_free = existing
+    return bool(item.get("is_free_period")) and not was_free
+
+
 def _is_pending_notification(item, existing):
     """아직 사용자에게 알려야 하는 게임인지 판정한다.
 
@@ -62,12 +70,12 @@ def _is_pending_notification(item, existing):
     """
     if existing is None:
         return True
-    notified, was_free = existing
+    notified, _ = existing
     if not notified:
         return True
     # Epic에서 예정 상태로 이미 알림이 나갔던 게임이 이제 무료 진행 중으로 바뀌면 다시 알린다.
     # 다른 스토어는 가격 0 항목의 is_free_period가 달라질 수 있어 이 규칙을 적용하지 않는다.
-    return item.get("platform") == "epic" and bool(item.get("is_free_period")) and not was_free
+    return _is_epic_free_transition(item, existing)
 
 
 def _normalize_source(source):
@@ -494,8 +502,12 @@ class Logic(PluginModuleBase):
                         external_id = str(item.get("external_id") or "")
                         known = existing.get(external_id)
                         item["is_new"] = _is_pending_notification(item, known)
-                        # 이미 알린 게임을 다시 알릴 때(Epic 예정 → 무료)는 채널별 기록을 지우고 처음부터 보낸다.
-                        item["reset_notify"] = bool(item["is_new"] and known and known[0])
+                        # Epic 예정 → 무료로 바뀌면 일부 채널만 받았더라도 채널별 기록을 지우고 처음부터 보낸다.
+                        # 예정 내용으로 잡혀 있던 재시도는 취소해 옛 내용이 나가지 않게 한다.
+                        item["reset_notify"] = _is_epic_free_transition(item, known)
+                        if item["reset_notify"]:
+                            with _notify_lock:
+                                _retry_queue.cancel(item)
                     ModelFreeGameItem.replace_source_items(
                         source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
                         expired_ids=expired_ids.get(source, ()))

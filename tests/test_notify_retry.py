@@ -295,6 +295,42 @@ class 첫_발송_기록_실패(알림_환경):
         self.assertIn("database is locked", self.log.text())
 
 
+class Epic_무료_전환_재알림(알림_환경):
+    def test_한_채널이_재시도_대기_중일_때_무료로_열리면_두_채널_모두_무료_알림을_받고_옛_재시도는_취소된다(self):
+        # Given: 예정 알림이 Discord만 성공하고 Telegram은 재시도 대기 중이다
+        self.poster.fail = {"telegram"}
+        upcoming = game("e1", title="Upcoming", platform="epic")
+        self.notify([upcoming])
+        self.poster.fail = set()
+        # When: 다음 수집에서 무료로 열려 채널 기록을 지우고(reset_notify) 대기 중인 재시도를 취소한 뒤 다시 알린다
+        logic._retry_queue.cancel(upcoming)
+        self.store.sent.clear()
+        self.store.notified.discard("e1")
+        self.notify([game("e1", title="Now Free", platform="epic")])
+        # Then: 두 채널 모두 무료 알림을 받는다
+        self.assertIn("Now Free", self.poster.texts("discord")[-1])
+        self.assertIn("Now Free", self.poster.texts("telegram")[-1])
+        # Then: 취소된 옛 재시도는 실행돼도 예정 내용을 보내지 않는다
+        before = len(self.poster.posts)
+        self.timers.fire()
+        self.assertEqual(len(self.poster.posts), before)
+        self.assertIn("e1", self.store.notified)
+
+
+class 재시도_대기열_취소(unittest.TestCase):
+    def test_취소한_게임은_대기에서_빠지고_타이머가_돌아도_다시_보내지_않는다(self):
+        timers = Timers()
+        queue = notifier.RetryQueue(timer_factory=timers)
+        resent = []
+        queue.schedule("telegram", [game("a"), game("b")], lambda ch, games: resent.extend(games) or [], None)
+        # When
+        queue.cancel(game("a"))
+        timers.fire()
+        # Then
+        self.assertFalse(queue.is_pending("telegram", game("a")))
+        self.assertEqual([g["external_id"] for g in resent], ["b"])
+
+
 class 목록_실패_표시(unittest.TestCase):
     def test_실패로_멈춘_채널은_목록_항목에_채널_이름으로_나온다(self):
         self.assertEqual(notifier.failed_labels("telegram,discord"), ["Discord", "Telegram"])
