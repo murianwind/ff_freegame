@@ -435,6 +435,7 @@ class Logic(PluginModuleBase):
         "last_fetch_finished": "",
         "new_flags_initialized": "False",
         "notified_backfill_v2_done": "False",
+        "scheduler_migration_done": "False",
         INDIEGALA_SEEN_SETTING_KEY: "{}",
     }
 
@@ -454,11 +455,19 @@ class Logic(PluginModuleBase):
             ModelSetting.set("notified_backfill_v2_done", "True")
 
     def _migrate_scheduler_settings(self):
+        """예전 스케줄 설정(auto_start, auto_interval)을 한 번만 옮긴다.
+
+        완료 표시가 없으면 불러올 때마다 다시 옮겨, 사용자가 끈 자동 시작이 다시 켜지고
+        기본값으로 되돌린 주기가 예전 값으로 바뀐다.
+        """
+        if _truthy(ModelSetting.get("scheduler_migration_done")):
+            return
         legacy_interval = str(ModelSetting.get("auto_interval") or "").strip()
         if legacy_interval and str(ModelSetting.get("main_interval") or "").strip() in ["", "0 */2 * * *"]:
             ModelSetting.set("main_interval", legacy_interval)
         if _truthy(ModelSetting.get("auto_start")) and not _truthy(ModelSetting.get("main_auto_start")):
             ModelSetting.set("main_auto_start", "True")
+        ModelSetting.set("scheduler_migration_done", "True")
 
     def process_menu(self, sub, req):
         arg = ModelSetting.to_dict()
