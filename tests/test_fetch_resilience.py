@@ -70,14 +70,17 @@ class 수집_실패는_예외로_알린다(unittest.TestCase):
 
 
 class _Query:
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, platform=None):
         self.rows = rows or []
+        self.platform = platform
+        self.matched = True
 
     def filter_by(self, **kwargs):
+        self.matched = self.platform is None or kwargs.get("platform") == self.platform
         return self
 
     def all(self):
-        return self.rows
+        return self.rows if self.matched else []
 
 
 class _Items:
@@ -124,6 +127,20 @@ class _FetchLog:
 
     def save(self):
         _FetchLog.saved.append(self.args)
+
+
+class _TrackingLock:
+    """잡혀 있는 동안 held가 True인 잠금."""
+
+    def __init__(self):
+        self.held = False
+
+    def __enter__(self):
+        self.held = True
+
+    def __exit__(self, *exc):
+        self.held = False
+        return False
 
 
 class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
@@ -175,6 +192,65 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
                    "indiegala": [], "indiegala_free": [], "stove": []}
         results.update(overrides)
         return results
+
+    def test_예정으로_알린_Epic_게임이_무료로_열리면_채널_기록을_지우고_다시_알린다(self):
+        # Given: 예정 상태로 이미 알림이 나간 Epic 게임(notified=True, was_free=False)
+        epic = {"external_id": "e1", "platform": "epic", "title": "E", "is_free_period": True, "current_price": 0.0}
+        items = _Items()
+        fake_F = types.SimpleNamespace(
+            app=types.SimpleNamespace(app_context=contextlib.nullcontext),
+            db=types.SimpleNamespace(session=types.SimpleNamespace(query=lambda *a: _Query([("e1", True, False)], platform="epic"))),
+        )
+        with mock.patch.object(logic, "F", fake_F), \
+                mock.patch.object(logic, "ModelFreeGameItem", items), \
+                mock.patch.object(logic, "ModelSetting", _Settings()), \
+                mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
+                mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
+                mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
+                mock.patch.object(logic.scraper, "fetch_all", lambda: self.empty_results(epic=[epic]), create=True):
+            # When
+            logic.Logic.scheduler_function(None)
+        # Then
+        saved = items.replaced["epic"][0]
+        self.assertTrue(saved["is_new"])
+        self.assertTrue(saved["reset_notify"])
+
+    def test_예정_알림이_일부_채널만_나간_Epic_게임이_무료로_열려도_채널_기록을_지우고_재시도를_취소한다(self):
+        # Given: 예정 알림이 한 채널만 성공해 notified=False로 남은 Epic 게임
+        epic = {"external_id": "e1", "platform": "epic", "title": "E", "is_free_period": True, "current_price": 0.0}
+        items = _Items()
+        cancelled = []
+        fake_F = types.SimpleNamespace(
+            app=types.SimpleNamespace(app_context=contextlib.nullcontext),
+            db=types.SimpleNamespace(session=types.SimpleNamespace(
+                query=lambda *a: _Query([("e1", False, False)], platform="epic"))),
+        )
+        lock = _TrackingLock()
+        queue = types.SimpleNamespace(cancel=lambda game: cancelled.append((game["external_id"], lock.held)))
+        replaced_under_lock = []
+        original_replace = items.replace_source_items
+
+        def replace(source, rows, **kwargs):
+            replaced_under_lock.append((source, lock.held))
+            original_replace(source, rows, **kwargs)
+
+        items.replace_source_items = replace
+        with mock.patch.object(logic, "F", fake_F), \
+                mock.patch.object(logic, "ModelFreeGameItem", items), \
+                mock.patch.object(logic, "ModelSetting", _Settings()), \
+                mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
+                mock.patch.object(logic, "_retry_queue", queue), \
+                mock.patch.object(logic, "_notify_lock", lock), \
+                mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
+                mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
+                mock.patch.object(logic.scraper, "fetch_all", lambda *a: self.empty_results(epic=[epic]), create=True):
+            logic.Logic.scheduler_function(None)
+        saved = items.replaced["epic"][0]
+        self.assertTrue(saved["is_new"])
+        self.assertTrue(saved["reset_notify"])
+        # Then: 재시도 취소와 채널 기록 초기화가 모두 수집 쪽 잠금 안에서 일어난다
+        self.assertEqual(cancelled, [("e1", True)])
+        self.assertIn(("epic", True), replaced_under_lock)
 
     def test_IndieGala_한쪽_수집원만_실패하면_성공한_쪽은_저장하고_삭제는_하지_않는다(self):
         # Given: CheapShark 경유 IndieGala는 성공(무료 1개), freebies 페이지는 실패

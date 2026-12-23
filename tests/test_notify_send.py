@@ -37,9 +37,24 @@ class _Settings:
 class _Items:
     def __init__(self):
         self.marked = []
+        self.channel_marks = []
 
     def mark_notified(self, items):
         self.marked.extend(items)
+
+    def notify_channel_state(self, items):
+        return {}
+
+    def add_notify_channel(self, items, channel, kind):
+        if items:
+            self.channel_marks.append((channel, kind, [i["external_id"] for i in items]))
+
+    def finish_notified(self, items, channels):
+        pass
+
+
+def _no_timer(*args):
+    """발송 실패 테스트가 실제 재시도 타이머를 남기지 않게 한다."""
 
 
 def game(title="Game", ext="g1", is_new=True, platform="steam", url="https://store.example/app/1"):
@@ -53,6 +68,7 @@ class 알림_실패_로그에_비밀값이_남지_않는다(unittest.TestCase):
         with mock.patch.object(logic, "ModelSetting", settings), \
                 mock.patch.object(logic, "ModelFreeGameItem", items), \
                 mock.patch.object(logic, "logger", log), \
+                mock.patch.object(logic, "_retry_queue", logic.notifier.RetryQueue(timer_factory=_no_timer)), \
                 mock.patch.object(logic.requests, "post", post, create=True):
             logic.Logic._notify(None, [game()])
         return log, items
@@ -69,6 +85,7 @@ class 알림_실패_로그에_비밀값이_남지_않는다(unittest.TestCase):
         self.assertIn("400", log.text())
         self.assertNotIn("SECRET-bot-token", log.text())
         self.assertEqual(items.marked, [])
+        self.assertEqual(items.channel_marks, [])
 
     def test_Telegram_연결_오류가_나도_봇_토큰은_로그에_없다(self):
         def post(url, **kwargs):

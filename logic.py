@@ -11,6 +11,7 @@ from plugin import PluginModuleBase
 from framework import F
 
 from .model import ModelFetchLog, ModelFreeGameItem, ModelSetting
+from . import notifier
 from . import scraper
 from .setup import P
 from .timeutil import parse_local
@@ -19,6 +20,10 @@ from .timeutil import parse_local
 logger = P.logger
 package_name = P.package_name
 _fetch_lock = threading.Lock()
+# 수집 직후 발송과 재시도 발송이 같은 게임의 알림 상태를 동시에 바꾸지 않게 한다.
+_notify_lock = threading.RLock()
+_retry_queue = notifier.RetryQueue(guard=_notify_lock)
+MAX_GAMES_PER_ROUND = 10
 INDIEGALA_SEEN_SETTING_KEY = "indiegala_seen_games"
 INDIEGALA_MAX_DISPLAY_DAYS = 14
 
@@ -50,6 +55,14 @@ def _is_free_now(item, source):
     return bool(item.get("is_free_period")) or float(item.get("current_price") or 0) == 0
 
 
+def _is_epic_free_transition(item, existing):
+    """예정 상태로 저장된 Epic 게임이 이제 무료 진행 중으로 바뀌었는지."""
+    if existing is None or item.get("platform") != "epic":
+        return False
+    _, was_free = existing
+    return bool(item.get("is_free_period")) and not was_free
+
+
 def _is_pending_notification(item, existing):
     """아직 사용자에게 알려야 하는 게임인지 판정한다.
 
@@ -57,12 +70,12 @@ def _is_pending_notification(item, existing):
     """
     if existing is None:
         return True
-    notified, was_free = existing
+    notified, _ = existing
     if not notified:
         return True
     # Epic에서 예정 상태로 이미 알림이 나갔던 게임이 이제 무료 진행 중으로 바뀌면 다시 알린다.
     # 다른 스토어는 가격 0 항목의 is_free_period가 달라질 수 있어 이 규칙을 적용하지 않는다.
-    return item.get("platform") == "epic" and bool(item.get("is_free_period")) and not was_free
+    return _is_epic_free_transition(item, existing)
 
 
 def _normalize_source(source):
@@ -179,11 +192,29 @@ def _filter_indiegala_items(items):
     return filtered, expired_ids
 
 
-def _format_game_line(game, bold_open, bold_close, escape=str):
+def _format_game_line(game, bold_open, bold_close, escape=str, max_len=None):
+    """게임 한 줄. max_len을 넘으면 제목을 줄이고, 그래도 넘으면 주소를 뺀다."""
+    raw_title = str(game.get("title") or "Unknown")
+    with_url = True
+    while True:
+        line = _game_line(game, raw_title, bold_open, bold_close, escape, with_url)
+        if max_len is None or len(line) <= max_len:
+            return line
+        if raw_title:
+            overflow = len(line) - max_len
+            raw_title = raw_title[:max(0, len(raw_title) - overflow - 1)]
+            raw_title = raw_title + "…" if raw_title else ""
+        elif with_url:
+            with_url = False
+        else:
+            return line[:max_len]
+
+
+def _game_line(game, raw_title, bold_open, bold_close, escape, with_url):
     prefix = "🆕 NEW " if game.get("is_new") else ""
-    title = escape(game.get("title") or "Unknown")
+    title = escape(raw_title)
     platform = escape(str(SOURCE_LABELS.get(game.get("platform"), game.get("platform"))))
-    store_url = escape(game.get("store_url") or "")
+    store_url = escape(game.get("store_url") or "") if with_url else ""
     score = int(game.get("metacritic_score") or 0)
     line = f"{prefix}{bold_open}{title}{bold_close} ({platform})"
     if score > 0:
@@ -209,24 +240,125 @@ def _describe_send_error(error):
     return f"{name} (HTTP {status})" if status else name
 
 
+def _post_messages(label, post, messages):
+    """메시지를 차례로 보낸다. 돌려주는 값: (보낸 게임, 보내지 못한 게임)."""
+    sent, failed = [], []
+    for text, games in messages:
+        try:
+            post(text)
+            sent.extend(games)
+        except Exception as e:
+            logger.error("FreeGame %s notification failed: %s", label, _describe_send_error(e))
+            failed.extend(games)
+    if sent:
+        logger.info("FreeGame %s notification sent: %d", label, len(sent))
+    return sent, failed
+
+
 def _discord_send(webhook_url, games):
-    lines = [_format_game_line(game, "**", "**") for game in games[:10]]
-    content = "**무료 게임 알림**\n\n" + "\n\n".join(lines)
-    requests.post(webhook_url, json={"content": content}, timeout=10).raise_for_status()
+    def post(text):
+        # 제목은 스토어에서 가져온 값이라 @everyone 같은 글자가 들어 있어도 멘션이 나가지 않게 한다.
+        payload = {"content": text, "allowed_mentions": {"parse": []}}
+        requests.post(webhook_url, json=payload, timeout=10).raise_for_status()
+
+    messages = notifier.build_messages(
+        "**무료 게임 알림**", games, notifier.DISCORD_MESSAGE_LIMIT,
+        lambda game, max_len: _format_game_line(game, "**", "**", max_len=max_len))
+    return _post_messages("Discord", post, messages)
 
 
 def _telegram_send(bot_token, chat_id, games):
-    lines = [_format_game_line(game, "<b>", "</b>", _html_text) for game in games[:10]]
-    requests.post(
-        f"https://api.telegram.org/bot{bot_token}/sendMessage",
-        json={
-            "chat_id": chat_id,
-            "text": "무료 게임 알림\n\n" + "\n\n".join(lines),
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        },
-        timeout=10,
-    ).raise_for_status()
+    def post(text):
+        requests.post(
+            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=10,
+        ).raise_for_status()
+
+    messages = notifier.build_messages(
+        "무료 게임 알림", games, notifier.TELEGRAM_MESSAGE_LIMIT,
+        lambda game, max_len: _format_game_line(game, "<b>", "</b>", _html_text, max_len=max_len))
+    return _post_messages("Telegram", post, messages)
+
+
+def _configured_channels():
+    """설정이 완전한 발송 채널. {채널: 게임 목록을 받아 (보낸 게임, 못 보낸 게임)을 돌려주는 함수}"""
+    channels = {}
+    discord_webhook = ModelSetting.get("notify_discord_webhook")
+    telegram_bot_token = ModelSetting.get("notify_telegram_bot_token")
+    telegram_chat_id = ModelSetting.get("notify_telegram_chat_id")
+    if discord_webhook:
+        channels["discord"] = lambda games: _discord_send(discord_webhook, games)
+    if telegram_bot_token and telegram_chat_id:
+        channels["telegram"] = lambda games: _telegram_send(telegram_bot_token, telegram_chat_id, games)
+    return channels
+
+
+def _send_to_channels(games, channels):
+    """채널마다 아직 받지 못한 게임만 보낸다. 실패한 게임은 그 채널만 재시도에 넘긴다."""
+    state = ModelFreeGameItem.notify_channel_state(games)
+    for channel, send in channels.items():
+        todo = []
+        for game in games:
+            sent, failed = state.get(notifier.game_key(game), (set(), set()))
+            if channel in sent or channel in failed or _retry_queue.is_pending(channel, game):
+                continue
+            todo.append(game)
+        # 한 번에 채널당 10개까지만 보내고 나머지는 다음 수집 때 보낸다.
+        todo = todo[:MAX_GAMES_PER_ROUND]
+        if not todo:
+            continue
+        sent, failed = send(todo)
+        # 재시도를 먼저 잡고 기록한다. 기록이 실패해도 재시도와 다음 채널 발송은 그대로 간다.
+        if failed:
+            _retry_queue.schedule(channel, failed, _retry_send, _give_up_send)
+        if sent:
+            _save_notify_state(channel, ModelFreeGameItem.add_notify_channel, sent, channel, "sent")
+    _save_notify_state("all", ModelFreeGameItem.finish_notified, games, list(channels))
+
+
+def _save_notify_state(label, save, *args):
+    """발송 뒤 알림 상태를 기록한다.
+
+    발송은 이미 끝났으므로 기록이 실패해도 다시 보내지 않는다. 기록하지 못한 채널은 다음 수집 때 한 번 더 갈 수 있다.
+    """
+    try:
+        save(*args)
+    except Exception as e:
+        logger.error("FreeGame %s notification sent but saving state failed: %s", label, e)
+
+
+def _retry_send(channel, games):
+    """재시도 타이머에서 부른다. 아직 보내지 못한 게임을 돌려준다."""
+    with F.app.app_context(), _notify_lock:
+        if not _truthy(ModelSetting.get("notify_enabled")):
+            logger.info("FreeGame %s notification retry skipped: notification disabled", channel)
+            return []
+        channels = _configured_channels()
+        send = channels.get(channel)
+        if send is None:
+            logger.info("FreeGame %s notification retry skipped: channel removed", channel)
+            ModelFreeGameItem.finish_notified(games, list(channels))
+            return []
+        sent, failed = send(games)
+        if sent:
+            _save_notify_state(channel, ModelFreeGameItem.add_notify_channel, sent, channel, "sent")
+            _save_notify_state(channel, ModelFreeGameItem.finish_notified, sent, list(channels))
+        return failed
+
+
+def _give_up_send(channel, games):
+    with F.app.app_context(), _notify_lock:
+        logger.error(
+            "FreeGame %s notification failed after %d retries: %d game(s) marked as failed",
+            notifier.CHANNEL_LABELS.get(channel, channel), len(notifier.RETRY_DELAYS_SECONDS), len(games))
+        ModelFreeGameItem.add_notify_channel(games, channel, "failed")
+        ModelFreeGameItem.finish_notified(games, list(_configured_channels()))
 
 
 def _is_epic_kr_unavailable(game):
@@ -356,22 +488,31 @@ class Logic(PluginModuleBase):
                         ModelFetchLog(source, "error", "fetch failed", 0).save()
                         logger.warning("FreeGame source=%s fetch failed: kept existing items", source)
                         continue
-                    existing = {
-                        row[0]: (bool(row[1]), bool(row[2]))
-                        for row in F.db.session.query(
-                            ModelFreeGameItem.external_id,
-                            ModelFreeGameItem.notified,
-                            ModelFreeGameItem.is_free_period,
-                        )
-                        .filter_by(platform=source)
-                        .all()
-                    }
-                    for item in items:
-                        external_id = str(item.get("external_id") or "")
-                        item["is_new"] = _is_pending_notification(item, existing.get(external_id))
-                    ModelFreeGameItem.replace_source_items(
-                        source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
-                        expired_ids=expired_ids.get(source, ()))
+                    # 재시도 취소부터 채널 기록 초기화(replace_source_items)까지를 한 잠금 안에서 해,
+                    # 실행 중인 재시도가 옛 기록을 초기화보다 늦게 남기지 않게 한다.
+                    with _notify_lock:
+                        existing = {
+                            row[0]: (bool(row[1]), bool(row[2]))
+                            for row in F.db.session.query(
+                                ModelFreeGameItem.external_id,
+                                ModelFreeGameItem.notified,
+                                ModelFreeGameItem.is_free_period,
+                            )
+                            .filter_by(platform=source)
+                            .all()
+                        }
+                        for item in items:
+                            external_id = str(item.get("external_id") or "")
+                            known = existing.get(external_id)
+                            item["is_new"] = _is_pending_notification(item, known)
+                            # Epic 예정 → 무료로 바뀌면 일부 채널만 받았더라도 채널별 기록을 지우고 처음부터 보낸다.
+                            # 예정 내용으로 잡혀 있던 재시도는 취소해 옛 내용이 나가지 않게 한다.
+                            item["reset_notify"] = _is_epic_free_transition(item, known)
+                            if item["reset_notify"]:
+                                _retry_queue.cancel(item)
+                        ModelFreeGameItem.replace_source_items(
+                            source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
+                            expired_ids=expired_ids.get(source, ()))
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)
@@ -392,12 +533,9 @@ class Logic(PluginModuleBase):
             _fetch_lock.release()
 
     def _notify(self, games):
-        discord_webhook = ModelSetting.get("notify_discord_webhook")
-        telegram_bot_token = ModelSetting.get("notify_telegram_bot_token")
-        telegram_chat_id = ModelSetting.get("notify_telegram_chat_id")
-        has_channel = bool(discord_webhook) or bool(telegram_bot_token and telegram_chat_id)
+        channels = _configured_channels()
         notify_enabled = _truthy(ModelSetting.get("notify_enabled"))
-        if not notify_enabled or not has_channel:
+        if not notify_enabled or not channels:
             # 알림이 꺼져 있거나 보낼 채널이 없는 동안 저장된 게임은 알린 것으로 처리한다.
             # 그러지 않으면 나중에 알림을 켜는 순간 오래된 무료 게임까지 모두 신규로 발송된다.
             pending = [game for game in games or [] if game.get("is_new")]
@@ -413,22 +551,5 @@ class Logic(PluginModuleBase):
             targets = [game for game in targets if not _is_epic_kr_unavailable(game)]
         if len(targets) == 0:
             return
-        sent_ok = False
-        if discord_webhook:
-            try:
-                _discord_send(discord_webhook, targets)
-                sent_ok = True
-                logger.info("FreeGame Discord notification sent: %d", min(len(targets), 10))
-            except Exception as e:
-                logger.error("FreeGame Discord notification failed: %s", _describe_send_error(e))
-        if telegram_bot_token and telegram_chat_id:
-            try:
-                _telegram_send(telegram_bot_token, telegram_chat_id, targets)
-                sent_ok = True
-                logger.info("FreeGame Telegram notification sent: %d", min(len(targets), 10))
-            except Exception as e:
-                logger.error("FreeGame Telegram notification failed: %s", _describe_send_error(e))
-        if sent_ok:
-            # 메시지 본문에는 최대 10개까지만 실제로 언급되므로(_discord_send/_telegram_send의
-            # games[:10]), 그만큼만 notified 처리한다. 11번째 이후는 다음 발송 때 다시 대상이 된다.
-            ModelFreeGameItem.mark_notified(targets[:10])
+        with _notify_lock:
+            _send_to_channels(targets, channels)
