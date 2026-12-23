@@ -129,6 +129,20 @@ class _FetchLog:
         _FetchLog.saved.append(self.args)
 
 
+class _TrackingLock:
+    """잡혀 있는 동안 held가 True인 잠금."""
+
+    def __init__(self):
+        self.held = False
+
+    def __enter__(self):
+        self.held = True
+
+    def __exit__(self, *exc):
+        self.held = False
+        return False
+
+
 class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
     def test_수집에_실패한_소스는_DB를_비우지_않고_성공한_소스만_갱신한다(self):
         # Given: Epic 수집은 실패(None), GOG는 무료 게임 1개
@@ -211,12 +225,22 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
             db=types.SimpleNamespace(session=types.SimpleNamespace(
                 query=lambda *a: _Query([("e1", False, False)], platform="epic"))),
         )
-        queue = types.SimpleNamespace(cancel=lambda game: cancelled.append(game["external_id"]))
+        lock = _TrackingLock()
+        queue = types.SimpleNamespace(cancel=lambda game: cancelled.append((game["external_id"], lock.held)))
+        replaced_under_lock = []
+        original_replace = items.replace_source_items
+
+        def replace(source, rows, **kwargs):
+            replaced_under_lock.append((source, lock.held))
+            original_replace(source, rows, **kwargs)
+
+        items.replace_source_items = replace
         with mock.patch.object(logic, "F", fake_F), \
                 mock.patch.object(logic, "ModelFreeGameItem", items), \
                 mock.patch.object(logic, "ModelSetting", _Settings()), \
                 mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
                 mock.patch.object(logic, "_retry_queue", queue), \
+                mock.patch.object(logic, "_notify_lock", lock), \
                 mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
                 mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
                 mock.patch.object(logic.scraper, "fetch_all", lambda *a: self.empty_results(epic=[epic]), create=True):
@@ -224,7 +248,9 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
         saved = items.replaced["epic"][0]
         self.assertTrue(saved["is_new"])
         self.assertTrue(saved["reset_notify"])
-        self.assertEqual(cancelled, ["e1"])
+        # Then: 재시도 취소와 채널 기록 초기화가 모두 수집 쪽 잠금 안에서 일어난다
+        self.assertEqual(cancelled, [("e1", True)])
+        self.assertIn(("epic", True), replaced_under_lock)
 
     def test_IndieGala_한쪽_수집원만_실패하면_성공한_쪽은_저장하고_삭제는_하지_않는다(self):
         # Given: CheapShark 경유 IndieGala는 성공(무료 1개), freebies 페이지는 실패
