@@ -882,6 +882,21 @@ def _stove_payload_items(payload):
 
 
 _STOVE_DETAIL_FAILED = object()  # 상세 페이지를 읽지 못함(무료 아님과 구분)
+_STOVE_GAME_LINK_RE = re.compile(r"/games/(\d+)")
+# 링크에서 카드 블록까지 올라가 볼 단계 수. 다른 게임 링크가 섞인 목록은 깊이와 상관없이 거른다.
+_STOVE_CARD_MAX_DEPTH = 8
+
+
+def _stove_linked_game_ids(block):
+    """블록(자신 포함) 안의 상세 링크가 가리키는 게임 번호들."""
+    anchors = [block] if getattr(block, "name", None) == "a" else []
+    anchors += block.find_all("a", href=True)
+    ids = set()
+    for anchor in anchors:
+        match = _STOVE_GAME_LINK_RE.search(str(anchor.get("href") or ""))
+        if match:
+            ids.add(match.group(1))
+    return ids
 
 
 class _StoveCollector:
@@ -945,10 +960,16 @@ class _StoveCollector:
         return games
 
     @staticmethod
-    def _free_block(anchor):
-        """링크에서 위로 올라가며 "-100% 원가 0" 가격 표기를 담은 블록을 찾는다."""
+    def _free_block(anchor, game_id):
+        """링크에서 위로 올라가며 "-100% 원가 0" 가격 표기를 담은 이 게임의 카드 블록을 찾는다.
+
+        다른 게임의 상세 링크가 섞인 블록은 여러 카드를 담은 목록이라 쓰지 않는다.
+        _STOVE_CARD_MAX_DEPTH 단계 안에서 못 찾으면 None.
+        """
         block = anchor
-        for _ in range(5):
+        for _ in range(_STOVE_CARD_MAX_DEPTH):
+            if _stove_linked_game_ids(block) - {game_id}:
+                return None
             text = " ".join(block.stripped_strings)
             prices = _stove_price_values(text)
             if "-100%" in text and prices and prices[-1] == 0.0 and any(value > 0.0 for value in prices[:-1]):
@@ -956,18 +977,17 @@ class _StoveCollector:
             if block.parent is None:
                 return None
             block = block.parent
-        # 다섯 단계 안에서 못 찾았다. 더 위 요소는 여러 카드를 담은 목록일 수 있어 쓰지 않는다.
         return None
 
     def _game_from_anchor(self, anchor):
         href = str(anchor.get("href") or "").strip()
-        match = re.search(r"/games/(\d+)", href)
+        match = _STOVE_GAME_LINK_RE.search(href)
         if not match:
             return None
         game_id = match.group(1)
         if "stove_" + game_id in self.seen:
             return None
-        block = self._free_block(anchor)
+        block = self._free_block(anchor, game_id)
         if block is None:
             return None
 

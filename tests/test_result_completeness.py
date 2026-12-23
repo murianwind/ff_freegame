@@ -67,16 +67,43 @@ class STOVE_모든_페이지(unittest.TestCase):
 
 @unittest.skipUnless(HAS_BS4, "beautifulsoup4 필요")
 class STOVE_가격_블록_찾기(unittest.TestCase):
-    def test_다섯_단계_안에서_무료_가격을_못_찾으면_다른_카드의_제목을_가져오지_않는다(self):
-        # Given: 링크가 네 겹 안에 있고, 다섯 번째 상위 요소(목록 전체)에 다른 게임 카드의 무료 가격이 있다
+    def test_올라갈_수_있는_단계_안에서_무료_가격을_못_찾으면_다른_카드의_제목을_가져오지_않는다(self):
+        # Given: 링크가 여덟 겹 안에 있어, 올라갈 수 있는 단계 밖(아홉 번째 상위 요소)에만 무료 가격이 있다
         from bs4 import BeautifulSoup
         html = ('<div id="list"><div><h3>Other Game</h3><span>-100%</span><span>₩10,000</span><span>₩0</span></div>'
-                '<div><div><div><div><a href="/ko/games/456">상세</a></div></div></div></div></div>')
+                + "<div>" * 8 + '<a href="/ko/games/456">상세</a>' + "</div>" * 8 + '</div>')
         anchor = BeautifulSoup(html, "html.parser").find("a")
         collector = scraper._StoveCollector(None, lambda h: BeautifulSoup(h, "html.parser"))
         # When / Then
-        self.assertIsNone(scraper._StoveCollector._free_block(anchor))
+        self.assertIsNone(scraper._StoveCollector._free_block(anchor, "456"))
         self.assertIsNone(collector._game_from_anchor(anchor))
+
+    def collect(self, html):
+        from bs4 import BeautifulSoup
+        anchor = BeautifulSoup(html, "html.parser").find("a", href="/ko/games/456")
+        collector = scraper._StoveCollector(None, lambda h: BeautifulSoup(h, "html.parser"))
+        return collector._game_from_anchor(anchor)
+
+    def test_얕은_목록에서도_다른_게임_카드의_제목을_가져오지_않는다(self):
+        # Given: 두 단계 위가 목록이고, 그 안에 다른 게임의 무료 카드가 있다
+        html = ('<div id="list"><div><a href="/ko/games/789"><h3>Other Game</h3></a>'
+                '<span>-100%</span><span>₩10,000</span><span>₩0</span></div>'
+                '<div><a href="/ko/games/456">상세</a></div></div>')
+        self.assertIsNone(self.collect(html))
+
+    def test_한_카드에_같은_게임_링크가_둘이어도_수집한다(self):
+        html = ('<div class="card"><a href="/ko/games/456"><img src="/a.png"></a>'
+                '<a href="/ko/games/456?tab=info"><h3>My Game</h3></a>'
+                '<span>-100%</span><span>₩20,000</span><span>₩0</span></div>')
+        game = self.collect(html)
+        self.assertEqual((game["external_id"], game["title"]), ("stove_456", "My Game"))
+
+    def test_가격이_다섯_단계보다_위에_있는_카드도_다른_게임이_섞이지_않으면_수집한다(self):
+        # Given: 링크가 여섯 겹 안에 있고 같은 카드의 맨 위에 가격이 있다
+        html = ('<div class="card"><h3>Deep Game</h3><span>-100%</span><span>₩20,000</span><span>₩0</span>'
+                '<div><div><div><div><div><div><a href="/ko/games/456">상세</a></div></div></div></div></div></div></div>')
+        game = self.collect(html)
+        self.assertEqual((game["external_id"], game["title"]), ("stove_456", "Deep Game"))
 
 
 class Steam_후보_자르기(unittest.TestCase):
