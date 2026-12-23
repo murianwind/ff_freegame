@@ -26,6 +26,7 @@ _retry_queue = notifier.RetryQueue(guard=_notify_lock)
 MAX_GAMES_PER_ROUND = 10
 INDIEGALA_SEEN_SETTING_KEY = "indiegala_seen_games"
 INDIEGALA_MAX_DISPLAY_DAYS = 14
+INDIEGALA_SEEN_KEEP_DAYS = 180
 
 SOURCE_LABELS = {
     "epic": "Epic",
@@ -141,55 +142,71 @@ def _load_indiegala_seen():
         return {}
 
 
+def _seen_entry(value):
+    """표시 기록 하나를 {"first", "last", "stored"}로 읽는다. 예전 형식(처음 본 시각 문자열)도 받는다."""
+    if isinstance(value, dict):
+        first = value.get("first") or value.get("last")
+        return {"first": first, "last": value.get("last") or first, "stored": bool(value.get("stored"))}
+    return {"first": value, "last": value, "stored": False}
+
+
 def _save_indiegala_seen(seen):
-    cutoff = datetime.now() - timedelta(days=180)
-    compacted = {
-        key: value for key, value in (seen or {}).items()
-        if (parse_local(value) or cutoff) >= cutoff
-    }
+    """마지막으로 본 지 180일이 지난 기록만 지우고 저장한다. 계속 게시 중인 게임의 기록은 남는다."""
+    cutoff = datetime.now() - timedelta(days=INDIEGALA_SEEN_KEEP_DAYS)
+    compacted = {}
+    for key, value in (seen or {}).items():
+        entry = _seen_entry(value)
+        if (parse_local(entry["last"]) or cutoff) >= cutoff:
+            compacted[key] = entry
     ModelSetting.set(INDIEGALA_SEEN_SETTING_KEY, json.dumps(compacted, ensure_ascii=False))
 
 
 def _filter_indiegala_items(items):
     """표시 기간(처음 본 뒤 14일) 안의 게임만 남긴다.
 
-    돌려주는 값: (남긴 항목, 표시 기간이 지난 기존 행의 external_id). 기간이 지난 행은
-    일부만 읽은 수집에서도 지우도록 넘긴다.
+    돌려주는 값: (남긴 항목, 표시 기간이 지난 기존 행의 external_id, 갱신한 표시 기록).
+    기간이 지난 행은 일부만 읽은 수집에서도 지우도록 넘긴다. 표시 기록은 저장이 끝난 뒤
+    _mark_indiegala_stored로 표시해 저장하므로, 여기서는 저장하지 않는다.
+    이미 저장했던 게임(stored)이 DB에서 지워졌다가 다시 나오면 다시 저장하되 notified_before로
+    표시해 같은 게임을 다시 알리지 않는다.
     """
     now = datetime.now()
     cutoff = now - timedelta(days=INDIEGALA_MAX_DISPLAY_DAYS)
-    seen = _load_indiegala_seen()
+    seen = {key: _seen_entry(value) for key, value in _load_indiegala_seen().items()}
     existing = {
         row.external_id: row
         for row in F.db.session.query(ModelFreeGameItem).filter_by(platform="indiegala").all()
     }
     for external_id, row in existing.items():
         if external_id and external_id not in seen:
-            first_seen = parse_local(row.created_time) or parse_local(row.updated_time) or now
-            seen[external_id] = first_seen.isoformat()
+            first_seen = (parse_local(row.created_time) or parse_local(row.updated_time) or now).isoformat()
+            seen[external_id] = {"first": first_seen, "last": first_seen, "stored": True}
 
     expired_ids = {
         external_id for external_id in existing
-        if external_id and (parse_local(seen.get(external_id)) or now) < cutoff
+        if external_id and (parse_local(seen[external_id]["first"]) or now) < cutoff
     }
     filtered = []
     for item in items or []:
         external_id = str(item.get("external_id") or "")
         if not external_id:
             continue
-        first_seen = parse_local(seen.get(external_id))
-        existing_row = existing.get(external_id)
-        if first_seen:
-            if first_seen < cutoff:
-                continue
-            if existing_row is None:
-                continue
-        else:
-            seen[external_id] = now.isoformat()
+        entry = seen.get(external_id) or {"first": now.isoformat(), "stored": False}
+        seen[external_id] = {"first": entry["first"], "last": now.isoformat(), "stored": entry["stored"]}
+        if (parse_local(entry["first"]) or now) < cutoff:
+            continue
+        if entry["stored"] and external_id not in existing:
+            item["notified_before"] = True
         filtered.append(item)
+    return filtered, expired_ids, seen
 
+
+def _mark_indiegala_stored(seen, items):
+    for item in items:
+        external_id = str(item.get("external_id") or "")
+        if external_id in seen:
+            seen[external_id]["stored"] = True
     _save_indiegala_seen(seen)
-    return filtered, expired_ids
 
 
 def _format_game_line(game, bold_open, bold_close, escape=str, max_len=None):
@@ -468,12 +485,15 @@ class Logic(PluginModuleBase):
                 ModelSetting.set("last_fetch_started", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
                 ModelFreeGameItem.ensure_schema()
                 enabled_sources = set(_enabled_sources())
-                results = scraper.fetch_all()
+                # 꺼 둔 출처에는 요청을 보내지 않는다.
+                results = scraper.fetch_all(enabled_sources)
                 outcomes = _source_outcomes(results)
                 expired_ids = {}
+                indiegala_seen = None
                 grouped = _split_source_payload(results)
-                if outcomes.get("indiegala", (SOURCE_OK,))[0] != SOURCE_FAILED:
-                    grouped["indiegala"], expired_ids["indiegala"] = _filter_indiegala_items(grouped.get("indiegala", []))
+                if "indiegala" in enabled_sources and outcomes.get("indiegala", (SOURCE_FAILED,))[0] != SOURCE_FAILED:
+                    grouped["indiegala"], expired_ids["indiegala"], indiegala_seen = _filter_indiegala_items(
+                        grouped.get("indiegala", []))
                 fresh_free_games = []
 
                 for legacy_source in ["humble", "fanatical", "gmg", "directgames"]:
@@ -504,7 +524,8 @@ class Logic(PluginModuleBase):
                         for item in items:
                             external_id = str(item.get("external_id") or "")
                             known = existing.get(external_id)
-                            item["is_new"] = _is_pending_notification(item, known)
+                            # 예전에 저장하고 알렸던 IndieGala 게임이 다시 저장되는 경우(notified_before)는 다시 알리지 않는다.
+                            item["is_new"] = not item.get("notified_before") and _is_pending_notification(item, known)
                             # Epic 예정 → 무료로 바뀌면 일부 채널만 받았더라도 채널별 기록을 지우고 처음부터 보낸다.
                             # 예정 내용으로 잡혀 있던 재시도는 취소해 옛 내용이 나가지 않게 한다.
                             item["reset_notify"] = _is_epic_free_transition(item, known)
@@ -513,6 +534,9 @@ class Logic(PluginModuleBase):
                         ModelFreeGameItem.replace_source_items(
                             source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
                             expired_ids=expired_ids.get(source, ()))
+                    if source == "indiegala" and indiegala_seen is not None:
+                        # 표시 기록은 DB 저장이 끝난 뒤에 남긴다. 저장이 실패하면 다음 수집에서 새 게임으로 다시 본다.
+                        _mark_indiegala_stored(indiegala_seen, items)
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)

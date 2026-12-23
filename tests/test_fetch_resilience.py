@@ -160,7 +160,7 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
                 mock.patch.object(logic, "ModelFreeGameItem", items), \
                 mock.patch.object(logic, "ModelSetting", _Settings()), \
                 mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
-                mock.patch.object(logic.scraper, "fetch_all", lambda: results, create=True):
+                mock.patch.object(logic.scraper, "fetch_all", lambda *a: results, create=True):
             # When
             logic.Logic.scheduler_function(None)
         # Then: Epic은 건드리지 않고, GOG와 결과가 비어 있던 정상 소스는 갱신된다
@@ -182,7 +182,7 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
                 mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
                 mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
                 mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
-                mock.patch.object(logic.scraper, "fetch_all", lambda: results, create=True):
+                mock.patch.object(logic.scraper, "fetch_all", lambda *a: results, create=True):
             logic.Logic.scheduler_function(None)
         return items
 
@@ -207,7 +207,7 @@ class 실패한_소스의_기존_데이터는_유지된다(unittest.TestCase):
                 mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
                 mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
                 mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
-                mock.patch.object(logic.scraper, "fetch_all", lambda: self.empty_results(epic=[epic]), create=True):
+                mock.patch.object(logic.scraper, "fetch_all", lambda *a: self.empty_results(epic=[epic]), create=True):
             # When
             logic.Logic.scheduler_function(None)
         # Then
@@ -402,17 +402,16 @@ class IndieGala_표시_기간(unittest.TestCase):
         items = [{"external_id": "ig_old"}, {"external_id": "ig_new"}]
         with mock.patch.object(logic, "F", fake_F), \
                 mock.patch.object(logic, "ModelFreeGameItem", _Items()), \
-                mock.patch.object(logic, "_load_indiegala_seen", lambda: dict(seen)), \
-                mock.patch.object(logic, "_save_indiegala_seen", lambda value: None):
+                mock.patch.object(logic, "_load_indiegala_seen", lambda: dict(seen)):
             # When
-            filtered, expired = logic._filter_indiegala_items(items)
+            filtered, expired, _ = logic._filter_indiegala_items(items)
         # Then
         self.assertEqual([i["external_id"] for i in filtered], ["ig_new"])
         self.assertEqual(expired, {"ig_old"})
 
     def test_일부만_읽은_IndieGala도_만료_대상은_지우도록_넘긴다(self):
         runner = 실패한_소스의_기존_데이터는_유지된다()
-        with mock.patch.object(logic, "_filter_indiegala_items", lambda items: (items, {"ig_old"})):
+        with mock.patch.object(logic, "_filter_indiegala_items", lambda items: (items, {"ig_old"}, {})):
             items = runner.run_scheduler(runner.empty_results(indiegala=[], indiegala_free=None))
         self.assertEqual(items.options["indiegala"]["expired_ids"], {"ig_old"})
         self.assertFalse(items.options["indiegala"]["delete_missing"])
