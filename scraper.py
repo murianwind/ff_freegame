@@ -72,15 +72,7 @@ def _get(url, html=False, **kwargs):
 
 
 _CS_BASE = "https://www.cheapshark.com/api/1.0"
-_STORE_MAP = {
-    "1": "steam",
-    "3": "gmg",
-    "7": "gog",
-    "11": "humble",
-    "15": "fanatical",
-    "25": "epic",
-    "30": "indiegala",
-}
+_CS_INDIEGALA_STORE_ID = "30"
 _CS_DEDICATED_STORE_IDS = {"1", "7", "30"}
 _MC_CACHE = {}
 _MC_CACHE_MAX = 2000
@@ -266,10 +258,12 @@ def fetch_cheapshark_deals(min_discount=75, max_pages=3):
     return results
 
 
-def _fetch_cs_store(store_id: str, min_discount=30, max_pages=3, free_only=False):
-    platform = _STORE_MAP.get(store_id)
-    if not platform:
-        return []
+def fetch_indiegala_deals(min_discount=30, max_pages=3):
+    """CheapShark에 올라온 IndieGala 할인 중 지금 무료인 게임만 돌려준다.
+
+    유료 할인은 어차피 저장하지 않으므로 여기서 걸러, 뒤의 메타크리틱 조회가 그 항목까지 요청하지 않게 한다.
+    """
+    store_id = _CS_INDIEGALA_STORE_ID
     results, seen = [], set()
     for page in range(max_pages):
         try:
@@ -291,13 +285,13 @@ def _fetch_cs_store(store_id: str, min_discount=30, max_pages=3, free_only=False
                 break
             orig = _as_float(d.get("normalPrice"))
             curr = _as_float(d.get("salePrice"))
-            if free_only and not (curr == 0.0 and orig > 0.0):
+            if not (curr == 0.0 and orig > 0.0):
                 continue
             key = f"{d.get('gameID', '')}_{store_id}"
             if key in seen:
                 continue
             seen.add(key)
-            results.append(_cs_deal(d, platform))
+            results.append(_cs_deal(d, "indiegala"))
     return results
 
 
@@ -473,10 +467,6 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
 
     log.info("Steam free: %d game(s) found, %d unchecked", len(results), len(results.keep_ids))
     return results
-
-
-def fetch_indiegala_deals():
-    return _fetch_cs_store("30", min_discount=30)
 
 
 _EPIC_GQL_URL = "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions"
@@ -1055,23 +1045,28 @@ def _enrich_metacritic(items):
     return items
 
 
-def fetch_all():
-    """소스별로 수집한다. 실패한 소스는 값이 None이다(결과 없음인 []과 구분)."""
-    fetchers = {
-        "epic": fetch_epic_free,
-        "steam": fetch_steam_free,
-        "cheapshark": fetch_cheapshark_deals,
-        "gog": fetch_gog_free,
-        "indiegala": fetch_indiegala_deals,
-        "indiegala_free": fetch_indiegala_free,
-        "stove": fetch_stove_free,
-    }
-    data = {}
-    for source, fetcher in fetchers.items():
-        try:
-            data[source] = _enrich_metacritic(fetcher())
-        except Exception as e:
-            log.warning("FreeGame source=%s fetch failed: %s", source, e)
-            data[source] = None
-    return data
+# 화면의 출처 설정 이름 → 그 출처를 수집하는 함수들. IndieGala는 두 수집원을 함께 쓴다.
+_SOURCE_FETCHERS = {
+    "epic": {"epic": "fetch_epic_free"},
+    "steam": {"steam": "fetch_steam_free"},
+    "cheapshark": {"cheapshark": "fetch_cheapshark_deals"},
+    "gog": {"gog": "fetch_gog_free"},
+    "indiegala": {"indiegala": "fetch_indiegala_deals", "indiegala_free": "fetch_indiegala_free"},
+    "stove": {"stove": "fetch_stove_free"},
+}
 
+
+def fetch_all(enabled_sources=None):
+    """켜 둔 출처만 수집한다(None이면 전부). 실패한 수집원은 값이 None이다(결과 없음인 []과 구분)."""
+    sources = _SOURCE_FETCHERS if enabled_sources is None else enabled_sources
+    data = {}
+    for name in _SOURCE_FETCHERS:
+        if name not in sources:
+            continue
+        for source, fetcher_name in _SOURCE_FETCHERS[name].items():
+            try:
+                data[source] = _enrich_metacritic(globals()[fetcher_name]())
+            except Exception as e:
+                log.warning("FreeGame source=%s fetch failed: %s", source, e)
+                data[source] = None
+    return data

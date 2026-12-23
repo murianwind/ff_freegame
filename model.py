@@ -90,7 +90,8 @@ class ModelFreeGameItem(ModelBase):
             row = cls()
             row.external_id = str(data.get("external_id") or "")
             row.platform = str(data.get("platform") or "")
-            row.notified = False
+            # 예전에 저장하고 알렸던 게임이 다시 저장되는 경우(notified_before)는 다시 알리지 않는다.
+            row.notified = bool(data.get("notified_before"))
             row.notify_sent = ""
             row.notify_failed = ""
             F.db.session.add(row)
