@@ -430,8 +430,10 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
         if aid not in seen:
             seen.add(aid)
             candidates.append(aid)
+    # 한도를 넘은 후보는 이번에 확인하지 않는다. 그 게임의 기존 행은 지우지 않게 보존 대상으로 남긴다.
+    skipped = candidates[max_detail_calls:]
     candidates = candidates[:max_detail_calls]
-    log.info("Steam: %d candidate(s) to validate", len(candidates))
+    log.info("Steam: %d candidate(s) to validate, %d skipped by limit", len(candidates), len(skipped))
 
     def _process(appid):
         # 후보 하나의 예외가 Steam 전체(나아가 fetch_all)를 멈추지 않게 한다.
@@ -455,7 +457,7 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
         game = _steam_game_dict(appid, detail)
         return game if game and game.get("is_free_period") else None
 
-    results = FetchResult()
+    results = FetchResult(keep_ids={f"steam_{aid}" for aid in skipped})
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {executor.submit(_process, aid): aid for aid in candidates}
         for future in as_completed(futures):
@@ -880,6 +882,21 @@ def _stove_payload_items(payload):
 
 
 _STOVE_DETAIL_FAILED = object()  # 상세 페이지를 읽지 못함(무료 아님과 구분)
+_STOVE_GAME_LINK_RE = re.compile(r"/games/(\d+)")
+# 링크에서 카드 블록까지 올라가 볼 단계 수. 다른 게임 링크가 섞인 목록은 깊이와 상관없이 거른다.
+_STOVE_CARD_MAX_DEPTH = 8
+
+
+def _stove_linked_game_ids(block):
+    """블록(자신 포함) 안의 상세 링크가 가리키는 게임 번호들."""
+    anchors = [block] if getattr(block, "name", None) == "a" else []
+    anchors += block.find_all("a", href=True)
+    ids = set()
+    for anchor in anchors:
+        match = _STOVE_GAME_LINK_RE.search(str(anchor.get("href") or ""))
+        if match:
+            ids.add(match.group(1))
+    return ids
 
 
 class _StoveCollector:
@@ -943,10 +960,16 @@ class _StoveCollector:
         return games
 
     @staticmethod
-    def _free_block(anchor):
-        """링크에서 위로 올라가며 "-100% 원가 0" 가격 표기를 담은 블록을 찾는다."""
+    def _free_block(anchor, game_id):
+        """링크에서 위로 올라가며 "-100% 원가 0" 가격 표기를 담은 이 게임의 카드 블록을 찾는다.
+
+        다른 게임의 상세 링크가 섞인 블록은 여러 카드를 담은 목록이라 쓰지 않는다.
+        _STOVE_CARD_MAX_DEPTH 단계 안에서 못 찾으면 None.
+        """
         block = anchor
-        for _ in range(5):
+        for _ in range(_STOVE_CARD_MAX_DEPTH):
+            if _stove_linked_game_ids(block) - {game_id}:
+                return None
             text = " ".join(block.stripped_strings)
             prices = _stove_price_values(text)
             if "-100%" in text and prices and prices[-1] == 0.0 and any(value > 0.0 for value in prices[:-1]):
@@ -954,17 +977,17 @@ class _StoveCollector:
             if block.parent is None:
                 return None
             block = block.parent
-        return block
+        return None
 
     def _game_from_anchor(self, anchor):
         href = str(anchor.get("href") or "").strip()
-        match = re.search(r"/games/(\d+)", href)
+        match = _STOVE_GAME_LINK_RE.search(href)
         if not match:
             return None
         game_id = match.group(1)
         if "stove_" + game_id in self.seen:
             return None
-        block = self._free_block(anchor)
+        block = self._free_block(anchor, game_id)
         if block is None:
             return None
 
@@ -1005,12 +1028,9 @@ def fetch_stove_free():
         log.warning("STOVE session bootstrap failed: %s", e)
 
     fetched_any_page = False
-    page_failed = False  # 앞 페이지를 못 읽었으면 뒤 페이지 결과는 일부만 읽은 것이다
+    page_failed = False  # 읽지 못한 목록 페이지가 있으면 일부만 읽은 결과다
 
-    def _result(games, how):
-        log.info("STOVE free: %d game(s) found via %s", len(games), how)
-        return FetchResult(games, keep_ids=collector.unchecked_ids, complete=not page_failed)
-
+    games = []
     for page_url in _STOVE_PAGE_URLS:
         try:
             html = collector.get(page_url).text
@@ -1020,19 +1040,19 @@ def fetch_stove_free():
             continue
         fetched_any_page = True
 
-        games = []
+        # 세 목록 페이지를 모두 읽는다. 같은 게임은 collector.seen으로 한 번만 담는다.
+        page_games = []
         for payload in _stove_extract_json(html):
-            games.extend(collector.from_payload(payload))
-        if games:
-            return _result(games, "embedded JSON")
-
-        games = collector.from_html_links(html)
-        if games:
-            return _result(games, "HTML fallback")
+            page_games.extend(collector.from_payload(payload))
+        if not page_games:
+            page_games = collector.from_html_links(html)
+        games.extend(page_games)
 
     if not fetched_any_page:
         raise FetchError("STOVE pages fetch failed")
-    return _result([], "all pages")
+    log.info("STOVE free: %d game(s) found, %d unchecked, complete=%s",
+             len(games), len(collector.unchecked_ids), not page_failed)
+    return FetchResult(games, keep_ids=collector.unchecked_ids, complete=not page_failed)
 
 
 def _enrich_metacritic(items):
