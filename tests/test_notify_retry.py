@@ -331,6 +331,48 @@ class 재시도_대기열_취소(unittest.TestCase):
         self.assertEqual([g["external_id"] for g in resent], ["b"])
 
 
+class 재시도_실행_중_취소(unittest.TestCase):
+    def test_잠금을_잡기_직전에_취소되면_보내지도_기록하지도_않는다(self):
+        timers = Timers()
+        target = game("a")
+
+        class CancelOnEnter:
+            def __enter__(self_inner):
+                queue.cancel(target)
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        queue = notifier.RetryQueue(timer_factory=timers, guard=CancelOnEnter())
+        resent = []
+        queue.schedule("telegram", [target], lambda ch, games: resent.extend(games) or [], None)
+        # When
+        timers.fire()
+        # Then
+        self.assertEqual(resent, [])
+        self.assertFalse(queue.is_pending("telegram", target))
+
+    def test_마지막_재시도_중에_취소되면_실패로_기록하지_않는다(self):
+        timers = Timers()
+        queue = notifier.RetryQueue(delays=(1,), timer_factory=timers)
+        target = game("a")
+        gave_up = []
+
+        def resend(channel, games):
+            queue.cancel(target)  # 보내는 동안 다음 수집이 이 게임의 재시도를 취소했다
+            return games
+
+        queue.schedule("telegram", [target], resend, lambda ch, games: gave_up.extend(games))
+        # When
+        timers.fire()
+        # Then
+        self.assertEqual(gave_up, [])
+        self.assertEqual(timers.calls, [])
+
+    def test_수집_스레드의_잠금을_재시도와_함께_쓴다(self):
+        self.assertIs(logic._retry_queue._guard, logic._notify_lock)
+
+
 class 목록_실패_표시(unittest.TestCase):
     def test_실패로_멈춘_채널은_목록_항목에_채널_이름으로_나온다(self):
         self.assertEqual(notifier.failed_labels("telegram,discord"), ["Discord", "Telegram"])

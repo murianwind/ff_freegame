@@ -22,7 +22,7 @@ package_name = P.package_name
 _fetch_lock = threading.Lock()
 # 수집 직후 발송과 재시도 발송이 같은 게임의 알림 상태를 동시에 바꾸지 않게 한다.
 _notify_lock = threading.RLock()
-_retry_queue = notifier.RetryQueue()
+_retry_queue = notifier.RetryQueue(guard=_notify_lock)
 MAX_GAMES_PER_ROUND = 10
 INDIEGALA_SEEN_SETTING_KEY = "indiegala_seen_games"
 INDIEGALA_MAX_DISPLAY_DAYS = 14
@@ -488,29 +488,31 @@ class Logic(PluginModuleBase):
                         ModelFetchLog(source, "error", "fetch failed", 0).save()
                         logger.warning("FreeGame source=%s fetch failed: kept existing items", source)
                         continue
-                    existing = {
-                        row[0]: (bool(row[1]), bool(row[2]))
-                        for row in F.db.session.query(
-                            ModelFreeGameItem.external_id,
-                            ModelFreeGameItem.notified,
-                            ModelFreeGameItem.is_free_period,
-                        )
-                        .filter_by(platform=source)
-                        .all()
-                    }
-                    for item in items:
-                        external_id = str(item.get("external_id") or "")
-                        known = existing.get(external_id)
-                        item["is_new"] = _is_pending_notification(item, known)
-                        # Epic 예정 → 무료로 바뀌면 일부 채널만 받았더라도 채널별 기록을 지우고 처음부터 보낸다.
-                        # 예정 내용으로 잡혀 있던 재시도는 취소해 옛 내용이 나가지 않게 한다.
-                        item["reset_notify"] = _is_epic_free_transition(item, known)
-                        if item["reset_notify"]:
-                            with _notify_lock:
+                    # 재시도 취소부터 채널 기록 초기화(replace_source_items)까지를 한 잠금 안에서 해,
+                    # 실행 중인 재시도가 옛 기록을 초기화보다 늦게 남기지 않게 한다.
+                    with _notify_lock:
+                        existing = {
+                            row[0]: (bool(row[1]), bool(row[2]))
+                            for row in F.db.session.query(
+                                ModelFreeGameItem.external_id,
+                                ModelFreeGameItem.notified,
+                                ModelFreeGameItem.is_free_period,
+                            )
+                            .filter_by(platform=source)
+                            .all()
+                        }
+                        for item in items:
+                            external_id = str(item.get("external_id") or "")
+                            known = existing.get(external_id)
+                            item["is_new"] = _is_pending_notification(item, known)
+                            # Epic 예정 → 무료로 바뀌면 일부 채널만 받았더라도 채널별 기록을 지우고 처음부터 보낸다.
+                            # 예정 내용으로 잡혀 있던 재시도는 취소해 옛 내용이 나가지 않게 한다.
+                            item["reset_notify"] = _is_epic_free_transition(item, known)
+                            if item["reset_notify"]:
                                 _retry_queue.cancel(item)
-                    ModelFreeGameItem.replace_source_items(
-                        source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
-                        expired_ids=expired_ids.get(source, ()))
+                        ModelFreeGameItem.replace_source_items(
+                            source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
+                            expired_ids=expired_ids.get(source, ()))
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)
