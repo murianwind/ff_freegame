@@ -306,10 +306,23 @@ def _send_to_channels(games, channels):
         if not todo:
             continue
         sent, failed = send(todo)
-        ModelFreeGameItem.add_notify_channel(sent, channel, "sent")
+        # 재시도를 먼저 잡고 기록한다. 기록이 실패해도 재시도와 다음 채널 발송은 그대로 간다.
         if failed:
             _retry_queue.schedule(channel, failed, _retry_send, _give_up_send)
-    ModelFreeGameItem.finish_notified(games, list(channels))
+        if sent:
+            _save_notify_state(channel, ModelFreeGameItem.add_notify_channel, sent, channel, "sent")
+    _save_notify_state("all", ModelFreeGameItem.finish_notified, games, list(channels))
+
+
+def _save_notify_state(label, save, *args):
+    """발송 뒤 알림 상태를 기록한다.
+
+    발송은 이미 끝났으므로 기록이 실패해도 다시 보내지 않는다. 기록하지 못한 채널은 다음 수집 때 한 번 더 갈 수 있다.
+    """
+    try:
+        save(*args)
+    except Exception as e:
+        logger.error("FreeGame %s notification sent but saving state failed: %s", label, e)
 
 
 def _retry_send(channel, games):
@@ -325,12 +338,9 @@ def _retry_send(channel, games):
             ModelFreeGameItem.finish_notified(games, list(channels))
             return []
         sent, failed = send(games)
-        try:
-            ModelFreeGameItem.add_notify_channel(sent, channel, "sent")
-            ModelFreeGameItem.finish_notified(sent, list(channels))
-        except Exception as e:
-            # 발송은 이미 성공했으므로 다시 보내지 않는다. 기록하지 못한 채널은 다음 수집 때 한 번 더 갈 수 있다.
-            logger.error("FreeGame %s notification sent but saving state failed: %s", channel, e)
+        if sent:
+            _save_notify_state(channel, ModelFreeGameItem.add_notify_channel, sent, channel, "sent")
+            _save_notify_state(channel, ModelFreeGameItem.finish_notified, sent, list(channels))
         return failed
 
 

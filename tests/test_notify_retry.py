@@ -277,6 +277,24 @@ class 재시도_경계(알림_환경):
         self.assertIn("database is locked", self.log.text())
 
 
+class 첫_발송_기록_실패(알림_환경):
+    def test_첫_발송_기록이_실패해도_다른_채널로_보내고_실패한_채널의_재시도를_잡는다(self):
+        # Given: Telegram은 실패하고, 보낸 채널 기록은 DB 잠금으로 실패한다
+        self.poster.fail = {"telegram"}
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        self.store.add_notify_channel = broken
+        # When
+        self.notify([game("a")])
+        # Then: 두 채널 모두 보내 봤고 Telegram 재시도가 잡히며, 기록 실패는 로그에 남는다
+        self.assertEqual(len(self.poster.texts("discord")), 1)
+        self.assertEqual(len(self.poster.texts("telegram")), 1)
+        self.assertEqual([call[0] for call in self.timers.calls], [300])
+        self.assertIn("database is locked", self.log.text())
+
+
 class 목록_실패_표시(unittest.TestCase):
     def test_실패로_멈춘_채널은_목록_항목에_채널_이름으로_나온다(self):
         self.assertEqual(notifier.failed_labels("telegram,discord"), ["Discord", "Telegram"])
