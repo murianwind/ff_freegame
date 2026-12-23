@@ -238,6 +238,45 @@ class 실패한_채널만_재시도(알림_환경):
         self.assertIn("a", self.store.notified)
 
 
+class 재시도_경계(알림_환경):
+    def test_마지막_재시도가_실패해_실패로_기록하는_동안에도_재시도_대기로_보인다(self):
+        # Given: Telegram이 계속 실패한다
+        self.poster.fail = {"telegram"}
+        self.notify([game("a")])
+        pending_during_give_up = []
+        original_add = self.store.add_notify_channel
+
+        def add(items, channel, kind):
+            if kind == "failed":
+                pending_during_give_up.append(logic._retry_queue.is_pending(channel, items[0]))
+            original_add(items, channel, kind)
+
+        self.store.add_notify_channel = add
+        # When: 재시도 세 번을 모두 실행한다
+        for _ in range(3):
+            self.timers.fire()
+        # Then: 실패로 기록하는 동안에는 대기 중이고, 끝난 뒤에는 대기가 풀린다
+        self.assertEqual(pending_during_give_up, [True])
+        self.assertFalse(logic._retry_queue.is_pending("telegram", game("a")))
+
+    def test_재시도_발송은_성공했는데_기록이_실패해도_다시_보내지_않는다(self):
+        self.poster.fail = {"telegram"}
+        self.notify([game("a")])
+        self.poster.fail = set()
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        self.store.add_notify_channel = broken
+        # When
+        self.timers.fire()
+        # Then: 새 재시도가 잡히지 않고 대기도 풀리며, 기록 실패는 로그에 남는다
+        self.assertEqual(self.timers.calls, [])
+        self.assertEqual(len(self.poster.texts("telegram")), 2)
+        self.assertFalse(logic._retry_queue.is_pending("telegram", game("a")))
+        self.assertIn("database is locked", self.log.text())
+
+
 class 목록_실패_표시(unittest.TestCase):
     def test_실패로_멈춘_채널은_목록_항목에_채널_이름으로_나온다(self):
         self.assertEqual(notifier.failed_labels("telegram,discord"), ["Discord", "Telegram"])

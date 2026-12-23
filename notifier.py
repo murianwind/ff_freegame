@@ -90,11 +90,13 @@ class RetryQueue:
         if attempt + 1 < len(self.delays):
             self._timer_factory(self.delays[attempt + 1], self._run, channel, failed, resend, give_up, attempt + 1)
             return
-        self._release(channel, failed)
+        # 실패로 기록이 끝날 때까지 대기 표시를 남겨 두어, 그사이 수집이 같은 채널로 다시 보내지 않게 한다.
         try:
             give_up(channel, failed)
         except Exception:
             log.exception("FreeGame %s notification give-up handling raised", channel)
+        finally:
+            self._release(channel, failed)
 
 
 CHANNEL_LABELS = {"discord": "Discord", "telegram": "Telegram"}

@@ -325,8 +325,12 @@ def _retry_send(channel, games):
             ModelFreeGameItem.finish_notified(games, list(channels))
             return []
         sent, failed = send(games)
-        ModelFreeGameItem.add_notify_channel(sent, channel, "sent")
-        ModelFreeGameItem.finish_notified(sent, list(channels))
+        try:
+            ModelFreeGameItem.add_notify_channel(sent, channel, "sent")
+            ModelFreeGameItem.finish_notified(sent, list(channels))
+        except Exception as e:
+            # 발송은 이미 성공했으므로 다시 보내지 않는다. 기록하지 못한 채널은 다음 수집 때 한 번 더 갈 수 있다.
+            logger.error("FreeGame %s notification sent but saving state failed: %s", channel, e)
         return failed
 
 
