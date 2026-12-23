@@ -319,51 +319,68 @@ function gameCard(item) {
 
 let currentPage = 1;
 let listRequestId = 0;
+// 1페이지를 불러올 때의 검색 조건. "더 보기"는 화면에 보이는 목록과 같은 조건으로 다음 페이지를 붙인다.
+let listQuery = { search_word: "", platform: "all" };
+// 이미 그린 게임. 사이에 수집이 돌아 순서가 밀려도 같은 카드를 두 번 붙이지 않는다.
+let shownIds = new Set();
 
 function renderRows(items, append) {
   const container = $("#freegame_list");
-  const html = (items || []).map(gameCard).join("");
+  const fresh = (items || []).filter((item) => !shownIds.has(item.id));
+  fresh.forEach((item) => shownIds.add(item.id));
+  const html = fresh.map(gameCard).join("");
   if (append) {
     container.append(html);
     return;
   }
-  if (!items || items.length === 0) {
+  if (fresh.length === 0) {
     container.html("<div class='ffg-empty'>표시할 무료 게임이 없습니다.</div>");
     return;
   }
   container.html(html);
 }
 
-// page가 1이면 목록을 새로 그리고, 그보다 크면 뒤에 이어 붙인다.
+function showListError(page) {
+  if (page > 1) {
+    $.notify("<strong>목록을 더 불러오지 못했습니다.</strong>", { type: "warning" });
+    return;
+  }
+  $("#freegame_list").html("<div class='ffg-empty'>목록을 불러오지 못했습니다.</div>");
+  $("#freegame_more").hide();
+}
+
+// page가 1이면 지금 검색 조건으로 목록을 새로 그리고, 그보다 크면 같은 조건의 다음 페이지를 뒤에 이어 붙인다.
 // 검색어나 플랫폼을 바꾸면 1페이지부터 다시 불러온다.
 // 앞 요청의 응답이 늦게 와도 마지막 요청의 결과만 그린다.
 function loadList(page) {
   const requested = page || 1;
   const requestId = ++listRequestId;
+  if (requested === 1) {
+    listQuery = { search_word: $("#search_word").val(), platform: $("#platform_filter").val() };
+    // 새 목록이 오기 전에 예전 목록의 "더 보기"를 누르지 못하게 숨긴다.
+    $("#freegame_more").hide();
+  }
   $.ajax({
     url: `/${package_name}/ajax/web_list`,
     type: "POST",
     dataType: "json",
-    data: {
-      page: requested,
-      search_word: $("#search_word").val(),
-      platform: $("#platform_filter").val(),
-    },
+    data: { page: requested, search_word: listQuery.search_word, platform: listQuery.platform },
     success: function(ret) {
       if (requestId !== listRequestId) return;
+      // 서버 오류도 HTTP 200에 {"ret": "error"}로 오므로 목록이 없으면 실패로 본다.
+      if (!ret || !Array.isArray(ret.list)) {
+        showListError(requested);
+        return;
+      }
+      if (requested === 1) shownIds = new Set();
       currentPage = requested;
-      renderRows(ret.list || [], requested > 1);
+      renderRows(ret.list, requested > 1);
       const info = ret.page_info || {};
       $("#freegame_more").toggle(Boolean(info.has_more));
     },
     error: function() {
       if (requestId !== listRequestId) return;
-      if (requested > 1) {
-        $.notify("<strong>목록을 더 불러오지 못했습니다.</strong>", { type: "warning" });
-        return;
-      }
-      $("#freegame_list").html("<div class='ffg-empty'>목록을 불러오지 못했습니다.</div>");
-      $("#freegame_more").hide();
+      showListError(requested);
     }
   });
 }

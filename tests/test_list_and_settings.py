@@ -27,6 +27,55 @@ class 목록_더_보기(unittest.TestCase):
         self.assertEqual(self.model.parse_page("3"), 3)
 
 
+class _ListQuery:
+    """web_list가 부르는 query 체인을 흉내 낸다(정렬·필터는 무시하고 순서대로 자른다)."""
+
+    def __init__(self, rows):
+        self.rows, self._limit, self._offset = rows, None, 0
+
+    def filter(self, *args):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def count(self):
+        return len(self.rows)
+
+    def limit(self, value):
+        self._limit = value
+        return self
+
+    def offset(self, value):
+        self._offset = value
+        return self
+
+    def all(self):
+        return self.rows[self._offset:self._offset + self._limit]
+
+
+class 목록_두번째_페이지(unittest.TestCase):
+    def test_게임_45개에서_2페이지를_요청하면_31번째부터_15개와_더_보기_없음이_온다(self):
+        import contextlib
+        model, _ = load_model()
+        Item = model.ModelFreeGameItem
+        rows = []
+        for i in range(45):
+            row = Item()
+            row.id, row.external_id, row.platform, row.title = i + 1, f"g{i + 1}", "steam", f"G{i + 1}"
+            row.notify_failed = ""
+            rows.append(row)
+        model.F = types.SimpleNamespace(app=types.SimpleNamespace(app_context=contextlib.nullcontext),
+                                        db=types.SimpleNamespace(session=types.SimpleNamespace(
+                                            query=lambda *a: _ListQuery(rows))))
+        req = types.SimpleNamespace(form={"page": "2", "search_word": "", "platform": "all"})
+        # When
+        ret = Item.web_list(req)
+        # Then
+        self.assertEqual([item["id"] for item in ret["list"]], list(range(31, 46)))
+        self.assertEqual(ret["page_info"], {"page": 2, "has_more": False, "total": 45})
+
+
 class _Settings:
     def __init__(self, **values):
         self.values = {"main_auto_start": "False", "main_interval": "0 */2 * * *",
