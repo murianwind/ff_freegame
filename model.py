@@ -14,6 +14,22 @@ from .timeutil import format_utc_iso
 ModelSetting = P.ModelSetting
 
 
+LIST_PAGE_SIZE = 30
+
+
+def parse_page(value):
+    """목록 페이지 번호. 숫자가 아니거나 1보다 작으면 1페이지."""
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
+def list_page_info(count, page, page_size=LIST_PAGE_SIZE):
+    """목록 화면의 "더 보기"에 쓰는 값."""
+    return {"page": page, "has_more": page * page_size < count, "total": count}
+
+
 class ModelFreeGameItem(ModelBase):
     P = P
     __tablename__ = "ff_freegame_item"
@@ -269,7 +285,7 @@ class ModelFreeGameItem(ModelBase):
     @classmethod
     def web_list(cls, req):
         with F.app.app_context():
-            page = int(req.form.get("page", 1))
+            page = parse_page(req.form.get("page", 1))
             search = str(req.form.get("search_word", "")).strip()
             platform = str(req.form.get("platform", "all")).strip()
             query = F.db.session.query(cls)
@@ -280,11 +296,11 @@ class ModelFreeGameItem(ModelBase):
             query = query.filter((cls.is_free_period == True) | (cls.current_price == 0))
             query = query.order_by(desc(cls.discount_pct), desc(cls.updated_time))
             count = query.count()
-            page_size = 30
+            page_size = LIST_PAGE_SIZE
             rows = query.limit(page_size).offset((page - 1) * page_size).all()
             return {
                 "list": [row.as_dict() for row in rows],
-                "paging": cls.get_paging_info(count, page, page_size),
+                "page_info": list_page_info(count, page, page_size),
             }
 
     @classmethod
