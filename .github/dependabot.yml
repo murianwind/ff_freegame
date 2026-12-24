@@ -1,0 +1,12 @@
+# 의존성 갱신 알림. 매주 새 버전을 확인해 PR로 올리고, 올라온 PR은 CI가 통과해야 머지한다.
+# 옵션 설명: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+# 개발은 dev에서 하므로 PR은 dev로 올린다(target-branch). Dependabot은 기본 브랜치(main)의 이 파일만 읽으므로,
+# publish_main.sh가 dev를 main에 반영할 때 .github 중 이 파일만 main에 남긴다.
+version: 2
+updates:
+  # 워크플로(.github/workflows)에서 쓰는 액션의 새 버전을 올린다.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
