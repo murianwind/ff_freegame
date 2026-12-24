@@ -167,10 +167,7 @@ class main_반영(unittest.TestCase):
         self.add_dependabot_on_dev()
         self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
         self.commit_on_main("fix: main에 직접 머지", files=(".github/workflows/test.yml", "hotfix.py"))
-        write(os.path.join(self.seed, "hotfix.py"), "x\n")
-        git(self.seed, "add", "-A")
-        git(self.seed, "commit", "-qm", "fix: 직접 변경을 dev로 옮김")
-        git(self.seed, "push", "-q", "origin", "HEAD:dev")
+        self.move_hotfix_to_dev()
         # When: README의 복구 절차(.github·tests 전체 삭제 커밋) 뒤 반영한다
         self.commit_on_main("publish: 직접 변경을 dev로 옮김", remove_github=True)
         result = self.publish(git(self.seed, "rev-parse", "HEAD"))
