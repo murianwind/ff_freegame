@@ -133,6 +133,48 @@ class main_반영(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.main_files(), [".gitignore", "logic.py"])
 
+    def test_dependabot_설정은_main에_남긴다(self):
+        # Given: dev에 Dependabot 설정(.github/dependabot.yml)이 있다
+        self.add_dependabot_on_dev()
+        # When
+        result = self.publish(git(self.seed, "rev-parse", "HEAD"))
+        # Then: Dependabot은 기본 브랜치(main)의 설정만 읽으므로 .github 중 이 파일만 main에 남는다
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.main_files(), [".github/dependabot.yml", ".gitignore", "logic.py", "seed.db"])
+        self.assertEqual(git(self.origin, "show", "main:.github/dependabot.yml"), "version: 2")
+
+    def add_dependabot_on_dev(self):
+        write(os.path.join(self.seed, ".github", "dependabot.yml"), "version: 2\n")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "dependabot")
+        git(self.seed, "push", "-q", "origin", "HEAD:dev")
+
+    def test_dev에서_지운_dependabot_설정은_main에서도_지운다(self):
+        # Given: dependabot.yml이 main에 반영된 상태
+        self.add_dependabot_on_dev()
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        # When: dev에서 파일을 지우고 반영한다
+        git(self.seed, "rm", "-q", ".github/dependabot.yml")
+        git(self.seed, "commit", "-qm", "remove dependabot")
+        git(self.seed, "push", "-q", "origin", "HEAD:dev")
+        result = self.publish(git(self.seed, "rev-parse", "HEAD"))
+        # Then: main에서도 사라진다
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.main_files(), [".gitignore", "logic.py", "seed.db"])
+
+    def test_복구_절차_뒤에도_dependabot_설정만_다시_남긴다(self):
+        # Given: dev에 dependabot.yml이 있고, main 직접 커밋(.github 포함)으로 반영이 막혔다
+        self.add_dependabot_on_dev()
+        self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
+        self.commit_on_main("fix: main에 직접 머지", files=(".github/workflows/test.yml", "hotfix.py"))
+        self.move_hotfix_to_dev()
+        # When: README의 복구 절차(.github·tests 전체 삭제 커밋) 뒤 반영한다
+        self.commit_on_main("publish: 직접 변경을 dev로 옮김", remove_github=True)
+        result = self.publish(git(self.seed, "rev-parse", "HEAD"))
+        # Then: dependabot.yml만 다시 생기고 .github/workflows는 없다
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.main_files(), [".github/dependabot.yml", ".gitignore", "hotfix.py", "logic.py", "seed.db"])
+
     def assert_직접_커밋이면_멈춘다(self, files):
         # Given: 배포 커밋 뒤에 main에 직접 넣은 커밋이 있다
         self.assertEqual(self.publish(git(self.seed, "rev-parse", "HEAD")).returncode, 0)
