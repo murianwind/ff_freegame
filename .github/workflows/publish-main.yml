@@ -29,13 +29,13 @@ jobs:
       contents: write
     steps:
       - name: dev 내용 가져오기
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: src
           persist-credentials: false
       - name: main 가져오기
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           path: dst
