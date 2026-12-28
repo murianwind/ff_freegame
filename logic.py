@@ -23,7 +23,7 @@ _fetch_lock = threading.Lock()
 _notify_lock = threading.RLock()
 _retry_queue = notifier.RetryQueue()
 MAX_GAMES_PER_ROUND = 10
-# 예전 버전이 IndieGala 게임의 알림 완료를 남기던 설정. 업데이트 뒤 첫 수집에서 한 번 읽고 비운다.
+# 예전 버전이 IndieGala 게임의 알림 완료를 남기던 설정. 업데이트 뒤 처음으로 다 읽은 수집에서 쓰고 비운다.
 LEGACY_INDIEGALA_SEEN_KEY = "indiegala_seen_games"
 
 SOURCE_LABELS = {
