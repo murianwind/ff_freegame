@@ -674,6 +674,7 @@ def fetch_indiegala_free():
         raise FetchError("IndieGala freebies fetch failed") from e
     cards = soup.find_all("div", class_="products-col-inner")
     results = []
+    cards_read = 0
     parse_failed = False
     for col in cards:
         try:
@@ -687,6 +688,10 @@ def fetch_indiegala_free():
             else:
                 title = re.sub(r"\s+product image\s*$", "", img.get("alt", ""), flags=re.IGNORECASE).strip()
             if not title:
+                continue
+            cards_read += 1
+            if _DEMO_TITLE_RE.search(title):
+                log.debug("IndieGala: skipping demo/prologue: %s", title)
                 continue
             link_tag = col.find("a", class_="fit-click")
             if link_tag and link_tag.get("href"):
@@ -714,8 +719,9 @@ def fetch_indiegala_free():
         except Exception as e:
             log.warning("IndieGala freebies card skipped: %s", e)
             parse_failed = True
-    if not results:
+    if not cards_read:
         # freebies 페이지는 늘 게임을 걸어 두므로, 읽은 카드가 하나도 없으면 차단·개편된 페이지로 본다.
+        # 체험판만 걸려 있는 경우는 읽은 카드가 있으므로 실패로 보지 않는다.
         log.warning("IndieGala freebies: unrecognized page (cards=%d)", len(cards))
         raise FetchError("IndieGala freebies: unrecognized page")
     return FetchResult(results, complete=not parse_failed)

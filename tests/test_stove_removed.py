@@ -114,8 +114,6 @@ class 이전에_저장된_STOVE_행은_수집_때_지워진다(unittest.TestCase
                 mock.patch.object(logic, "ModelFreeGameItem", items), \
                 mock.patch.object(logic, "ModelSetting", _Settings()), \
                 mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
-                mock.patch.object(logic, "_load_indiegala_seen", lambda: {}), \
-                mock.patch.object(logic, "_save_indiegala_seen", lambda seen: None), \
                 mock.patch.object(logic.scraper, "fetch_all", lambda *a: results, create=True):
             # When
             logic.Logic.scheduler_function(None)
