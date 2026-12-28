@@ -349,8 +349,9 @@ def _give_up_send(channel, games):
         ModelFreeGameItem.finish_notified(games, list(_configured_channels()))
 
 
-def _is_epic_kr_unavailable(game):
-    return game.get("platform") == "epic" and game.get("kr_available") is False
+def _is_kr_unavailable(game):
+    """수집기가 한국에서 받을 수 없다고 확인한 게임. 확인하지 못한 게임은 알림 대상이다."""
+    return game.get("kr_available") is False
 
 
 class Logic(PluginModuleBase):
@@ -542,7 +543,7 @@ class Logic(PluginModuleBase):
         # 아직 알리지 않은 게임만 보낸다. 이미 알린 게임을 매 주기 다시 보내지 않는다.
         targets = [game for game in games or [] if game.get("is_new")]
         if _truthy(ModelSetting.get("notify_exclude_epic_kr_unavailable")):
-            targets = [game for game in targets if not _is_epic_kr_unavailable(game)]
+            targets = [game for game in targets if not _is_kr_unavailable(game)]
         if len(targets) == 0:
             return
         with _notify_lock:
