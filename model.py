@@ -106,8 +106,7 @@ class ModelFreeGameItem(ModelBase):
             row = cls()
             row.external_id = str(data.get("external_id") or "")
             row.platform = str(data.get("platform") or "")
-            # 예전에 저장하고 알렸던 게임이 다시 저장되는 경우(notified_before)는 다시 알리지 않는다.
-            row.notified = bool(data.get("notified_before"))
+            row.notified = False
             row.notify_sent = ""
             row.notify_failed = ""
             F.db.session.add(row)
@@ -187,12 +186,11 @@ class ModelFreeGameItem(ModelBase):
             return deleted
 
     @classmethod
-    def replace_source_items(cls, source_name, items, keep_ids=(), delete_missing=True, expired_ids=()):
+    def replace_source_items(cls, source_name, items, keep_ids=(), delete_missing=True):
         """소스의 행을 items로 맞춘다. 지울 행은 source_sync.rows_to_delete가 정한다.
 
         keep_ids: 이번에 상태를 확인하지 못해 지우지 않을 external_id.
         delete_missing: False이면(일부만 읽은 결과) 목록에 없는 기존 행을 지우지 않고 저장만 한다.
-        expired_ids: 표시 기간이 지나 delete_missing과 상관없이 지울 external_id.
         """
         with F.app.app_context():
             incoming_ids = {
@@ -201,7 +199,7 @@ class ModelFreeGameItem(ModelBase):
                 if str(item.get("external_id") or "")
             }
             rows = F.db.session.query(cls).filter_by(platform=source_name).all()
-            for row in rows_to_delete(rows, incoming_ids, keep_ids, delete_missing, expired_ids):
+            for row in rows_to_delete(rows, incoming_ids, keep_ids, delete_missing):
                 F.db.session.delete(row)
             for item in items:
                 cls.upsert(item)
