@@ -14,6 +14,7 @@ from .model import ModelFetchLog, ModelFreeGameItem, ModelSetting
 from . import notifier
 from . import scraper
 from .setup import P
+from .timeutil import parse_local
 
 
 logger = P.logger
@@ -22,7 +23,6 @@ _fetch_lock = threading.Lock()
 # 수집 직후 발송과 재시도 발송이 같은 게임의 알림 상태를 동시에 바꾸지 않게 한다.
 _notify_lock = threading.RLock()
 _retry_queue = notifier.RetryQueue()
-MAX_GAMES_PER_ROUND = 10
 # 예전 버전이 IndieGala 게임의 알림 완료를 남기던 설정. 업데이트 뒤 처음으로 다 읽은 수집에서 쓰고 비운다.
 LEGACY_INDIEGALA_SEEN_KEY = "indiegala_seen_games"
 
@@ -188,15 +188,51 @@ def _post_messages(label, post, messages):
     return sent, failed
 
 
+DISCORD_EMBED_TITLE_LIMIT = 256
+
+
+def _http_url(value):
+    value = str(value or "")
+    return value if value.startswith(("http://", "https://")) else ""
+
+
+def _free_end_text(game):
+    free_end = parse_local(game.get("free_end"))
+    return f"{free_end:%m/%d %H:%M}까지" if free_end else ""
+
+
+def _discord_embed(game):
+    """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다."""
+    prefix = "🆕 " if game.get("is_new") else ""
+    title = f"{prefix}{game.get('title') or 'Unknown'}"
+    if len(title) > DISCORD_EMBED_TITLE_LIMIT:
+        title = title[:DISCORD_EMBED_TITLE_LIMIT - 1] + "…"
+    score = int(game.get("metacritic_score") or 0)
+    details = [
+        str(SOURCE_LABELS.get(game.get("platform"), game.get("platform"))),
+        f"MC {score}" if score > 0 else "",
+        _free_end_text(game),
+    ]
+    embed = {"title": title, "description": " · ".join(part for part in details if part)}
+    if _http_url(game.get("store_url")):
+        embed["url"] = game["store_url"]
+    if _http_url(game.get("image_url")):
+        embed["thumbnail"] = {"url": game["image_url"]}
+    return embed
+
+
 def _discord_send(webhook_url, games):
-    def post(text):
-        # 제목은 스토어에서 가져온 값이라 @everyone 같은 글자가 들어 있어도 멘션이 나가지 않게 한다.
-        payload = {"content": text, "allowed_mentions": {"parse": []}}
+    def post(payload):
         requests.post(webhook_url, json=payload, timeout=10).raise_for_status()
 
-    messages = notifier.build_messages(
-        "**무료 게임 알림**", games, notifier.DISCORD_MESSAGE_LIMIT,
-        lambda game, max_len: _format_game_line(game, "**", "**", max_len=max_len))
+    batches = notifier.chunk_games(games)
+    messages = [
+        # 제목은 스토어에서 가져온 값이라 @everyone 같은 글자가 들어 있어도 멘션이 나가지 않게 한다.
+        ({"content": notifier.batch_header("**무료 게임 알림**", index, len(batches)),
+          "embeds": [_discord_embed(game) for game in batch],
+          "allowed_mentions": {"parse": []}}, batch)
+        for index, batch in enumerate(batches, 1)
+    ]
     return _post_messages("Discord", post, messages)
 
 
@@ -213,9 +249,12 @@ def _telegram_send(bot_token, chat_id, games):
             timeout=10,
         ).raise_for_status()
 
-    messages = notifier.build_messages(
-        "무료 게임 알림", games, notifier.TELEGRAM_MESSAGE_LIMIT,
-        lambda game, max_len: _format_game_line(game, "<b>", "</b>", _html_text, max_len=max_len))
+    batches = notifier.chunk_games(games)
+    messages = []
+    for index, batch in enumerate(batches, 1):
+        messages.extend(notifier.build_messages(
+            notifier.batch_header("무료 게임 알림", index, len(batches)), batch, notifier.TELEGRAM_MESSAGE_LIMIT,
+            lambda game, max_len: _format_game_line(game, "<b>", "</b>", _html_text, max_len=max_len)))
     return _post_messages("Telegram", post, messages)
 
 
@@ -242,8 +281,6 @@ def _send_to_channels(games, channels):
             if channel in sent or channel in failed or _retry_queue.is_pending(channel, game):
                 continue
             todo.append(game)
-        # 한 번에 채널당 10개까지만 보내고 나머지는 다음 수집 때 보낸다.
-        todo = todo[:MAX_GAMES_PER_ROUND]
         if not todo:
             continue
         sent, failed = send(todo)

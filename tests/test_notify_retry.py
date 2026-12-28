@@ -119,33 +119,33 @@ class Discord_멘션_차단(알림_환경):
         self.assertEqual(self.poster.posts[0][1]["allowed_mentions"], {"parse": []})
 
 
-class 메시지_길이_나누기(알림_환경):
+class Telegram_메시지_길이_나누기(알림_환경):
     def setUp(self):
         super().setUp()
-        self.settings.values["notify_telegram_bot_token"] = ""
+        self.settings.values["notify_discord_webhook"] = ""
 
-    def test_합쳐서_2000자를_넘으면_여러_메시지로_나눠_모두_보낸다(self):
+    def test_합쳐서_4096자를_넘으면_여러_메시지로_나눠_모두_보낸다(self):
         # Given: 제목이 400자인 신규 게임 10개
-        games = [game(f"g{i}", title=f"{i}" + "T" * 400) for i in range(10)]
+        games = [game(f"g{i}", title=f"{i}" + "T" * 600) for i in range(10)]
         # When
         self.notify(games)
-        # Then: 메시지마다 2000자 이하이고 10개가 모두 보내져 알림 처리된다
-        texts = self.poster.texts("discord")
+        # Then: 메시지마다 4096자 이하이고 10개가 모두 보내져 알림 처리된다
+        texts = self.poster.texts("telegram")
         self.assertGreater(len(texts), 1)
-        self.assertTrue(all(len(text) <= 2000 for text in texts))
+        self.assertTrue(all(len(text) <= 4096 for text in texts))
         self.assertEqual(self.store.notified, {f"g{i}" for i in range(10)})
 
-    def test_한_게임의_줄만으로_2000자를_넘으면_제목을_줄여_보낸다(self):
-        self.notify([game("long", title="L" * 5000)])
-        texts = self.poster.texts("discord")
+    def test_한_게임의_줄만으로_4096자를_넘으면_제목을_줄여_보낸다(self):
+        self.notify([game("long", title="L" * 6000)])
+        texts = self.poster.texts("telegram")
         self.assertEqual(len(texts), 1)
-        self.assertLessEqual(len(texts[0]), 2000)
+        self.assertLessEqual(len(texts[0]), 4096)
         self.assertIn("https://store.example/app/long", texts[0])
         self.assertEqual(self.store.notified, {"long"})
 
     def test_뒤_메시지만_실패하면_앞_메시지의_게임만_보낸_것으로_기록한다(self):
         # Given: 두 번째 메시지부터 실패한다
-        games = [game(f"g{i}", title=f"{i}" + "T" * 900) for i in range(3)]
+        games = [game(f"g{i}", title=f"{i}" + "T" * 2000) for i in range(3)]
         calls = {"n": 0}
 
         def post(url, json=None, **kwargs):
