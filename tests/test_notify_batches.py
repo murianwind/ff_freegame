@@ -113,7 +113,7 @@ class Discord_게임별_임베드(base.알림_환경):
         self.assertNotIn("url", body["embeds"][0])
         self.assertEqual(body["allowed_mentions"], {"parse": []})
 
-    def test_같은_주소의_게임이_한_메시지에_여러_개면_첫_카드에만_링크를_건다(self):
+    def test_같은_주소의_게임이_한_메시지에_여러_개면_첫_카드에만_제목_링크를_걸고_나머지는_설명에_링크를_넣는다(self):
         # Given: 게임 링크를 못 찾아 같은 공통 주소를 가진 게임 두 개와 다른 주소의 게임 하나
         shared = "https://freebies.indiegala.com/"
         items = [base.game("a", platform="indiegala"), base.game("b", platform="indiegala"), base.game("c")]
@@ -122,6 +122,11 @@ class Discord_게임별_임베드(base.알림_환경):
         # Then: 같은 주소는 한 번만 쓰고, 다른 주소는 그대로 쓴다(디스코드가 같은 주소의 카드를 합치지 않게)
         urls = [embed.get("url") for embed in self.poster.posts[0][1]["embeds"]]
         self.assertEqual(urls, [shared, None, "https://store.example/app/c"])
+        # And: 링크를 뺀 카드도 누를 곳이 남도록 설명에 주소를 적는다
+        descriptions = [embed["description"] for embed in self.poster.posts[0][1]["embeds"]]
+        self.assertNotIn(shared, descriptions[0])
+        self.assertIn(f"[스토어 열기]({shared})", descriptions[1])
+        self.assertNotIn("스토어 열기", descriptions[2])
 
     def test_임베드_합계가_6000자를_넘지_않는다(self):
         self.notify([base.game(f"g{i}", title="T" * 400, platform="epic") for i in range(10)])

@@ -209,7 +209,7 @@ def _free_end_text(game):
 def _discord_embed(game, used_urls):
     """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다.
 
-    같은 메시지에서 이미 쓴 주소(used_urls)는 링크로 걸지 않는다. 디스코드가 같은 주소의 카드를 하나로 합칠 수 있다.
+    같은 메시지에서 이미 쓴 주소(used_urls)는 제목 링크로 걸지 않고 설명에 적는다. 디스코드가 같은 주소의 카드를 하나로 합칠 수 있다.
     """
     prefix = "🆕 " if game.get("is_new") else ""
     title = f"{prefix}{game.get('title') or 'Unknown'}"
@@ -226,6 +226,9 @@ def _discord_embed(game, used_urls):
     if url and url not in used_urls:
         used_urls.add(url)
         embed["url"] = url
+    elif url:
+        # 제목 링크는 카드 합침을 피하려고 걸지 않고, 눌러 볼 곳은 설명에 남긴다.
+        embed["description"] = f"{embed['description']}\n[스토어 열기]({url})"
     if _http_url(game.get("image_url")):
         embed["thumbnail"] = {"url": game["image_url"]}
     return embed
