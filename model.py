@@ -111,11 +111,6 @@ class ModelFreeGameItem(ModelBase):
             row.notify_sent = ""
             row.notify_failed = ""
             F.db.session.add(row)
-        if data.get("reset_notify"):
-            # Epic 예정 게임이 무료로 열려 다시 알릴 때는 이전 채널 기록부터 지운다.
-            row.notified = False
-            row.notify_sent = ""
-            row.notify_failed = ""
         row.title = str(data.get("title") or "")
         row.image_url = str(data.get("image_url") or "")
         row.store_url = str(data.get("store_url") or "")
