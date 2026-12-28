@@ -6,7 +6,6 @@ Game deal scrapers:
   - GOG
   - IndieGala
 """
-import json
 import logging
 import math
 import re

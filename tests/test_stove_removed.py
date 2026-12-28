@@ -1,4 +1,5 @@
 """BDD 스타일 검증: STOVE 출처 제거. 무료로 받을 수 있는 게임을 주는 페이지가 없어 수집 대상에서 뺐다."""
+import ast
 import contextlib
 import os
 import types
@@ -79,6 +80,25 @@ class _FetchLog:
 
     def save(self):
         pass
+
+
+def _unused_imports(filename):
+    tree = ast.parse(_read(filename))
+    imported = []
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            imported += [(a.asname or a.name).split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            imported += [a.asname or a.name for a in node.names]
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    return [name for name in imported if name not in used]
+
+
+class 제거_뒤에_남는_코드가_없다(unittest.TestCase):
+    def test_수집_코드와_로직에_쓰지_않는_import가_없다(self):
+        for filename in ("scraper.py", "logic.py"):
+            with self.subTest(filename=filename):
+                self.assertEqual(_unused_imports(filename), [])
 
 
 class 이전에_저장된_STOVE_행은_수집_때_지워진다(unittest.TestCase):
