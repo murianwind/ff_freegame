@@ -3,7 +3,7 @@ import html
 import json
 import threading
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 from flask import jsonify, render_template
@@ -14,7 +14,7 @@ from .model import ModelFetchLog, ModelFreeGameItem, ModelSetting
 from . import notifier
 from . import scraper
 from .setup import P
-from .timeutil import parse_local
+from .timeutil import parse_iso
 
 
 logger = P.logger
@@ -197,12 +197,20 @@ def _http_url(value):
 
 
 def _free_end_text(game):
-    free_end = parse_local(game.get("free_end"))
-    return f"{free_end:%m/%d %H:%M}까지" if free_end else ""
+    """무료 종료 시각. 디스코드 타임스탬프라서 보는 사람의 시간대로 보인다. 시간대가 없는 값은 UTC로 본다."""
+    free_end = parse_iso(game.get("free_end"))
+    if free_end is None:
+        return ""
+    if free_end.tzinfo is None:
+        free_end = free_end.replace(tzinfo=timezone.utc)
+    return f"<t:{int(free_end.timestamp())}:f>까지"
 
 
-def _discord_embed(game):
-    """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다."""
+def _discord_embed(game, used_urls):
+    """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다.
+
+    같은 메시지에서 이미 쓴 주소(used_urls)는 링크로 걸지 않는다. 디스코드가 같은 주소의 카드를 하나로 합칠 수 있다.
+    """
     prefix = "🆕 " if game.get("is_new") else ""
     title = f"{prefix}{game.get('title') or 'Unknown'}"
     if len(title) > DISCORD_EMBED_TITLE_LIMIT:
@@ -214,11 +222,18 @@ def _discord_embed(game):
         _free_end_text(game),
     ]
     embed = {"title": title, "description": " · ".join(part for part in details if part)}
-    if _http_url(game.get("store_url")):
-        embed["url"] = game["store_url"]
+    url = _http_url(game.get("store_url"))
+    if url and url not in used_urls:
+        used_urls.add(url)
+        embed["url"] = url
     if _http_url(game.get("image_url")):
         embed["thumbnail"] = {"url": game["image_url"]}
     return embed
+
+
+def _discord_embeds(batch):
+    used_urls = set()
+    return [_discord_embed(game, used_urls) for game in batch]
 
 
 def _discord_send(webhook_url, games):
@@ -229,7 +244,7 @@ def _discord_send(webhook_url, games):
     messages = [
         # 제목은 스토어에서 가져온 값이라 @everyone 같은 글자가 들어 있어도 멘션이 나가지 않게 한다.
         ({"content": notifier.batch_header("**무료 게임 알림**", index, len(batches)),
-          "embeds": [_discord_embed(game) for game in batch],
+          "embeds": _discord_embeds(batch),
           "allowed_mentions": {"parse": []}}, batch)
         for index, batch in enumerate(batches, 1)
     ]

@@ -1,6 +1,7 @@
 """BDD 스타일 검증: 알림은 10개씩 끊어 전부 보내고, Discord는 게임별 임베드로 보낸다."""
 import types
 import unittest
+from datetime import datetime
 from unittest import mock
 
 import test_notify_retry as base
@@ -78,12 +79,18 @@ class Discord_게임별_임베드(base.알림_환경):
         self.assertEqual(embed["description"], "Epic · MC 88")
 
     def test_이미_알린_게임이거나_점수가_없으면_해당_표시를_넣지_않는다(self):
-        embed = logic._discord_embed({"title": "Free Game", "platform": "epic", "is_new": False})
+        embed = logic._discord_embed({"title": "Free Game", "platform": "epic", "is_new": False}, set())
         self.assertEqual((embed["title"], embed["description"]), ("Free Game", "Epic"))
 
-    def test_무료_종료_시각이_있으면_설명에_보여_준다(self):
-        embed = self.first_embed(free_end="2026-12-29T16:00:00Z")
-        self.assertIn("까지", embed["description"])
+    def test_무료_종료_시각은_보는_사람의_시간대로_보이도록_디스코드_타임스탬프로_쓴다(self):
+        # Given: UTC 2026-12-31 16:00(한국 시간 2027-01-01 01:00)에 끝나는 게임
+        embed = self.first_embed(free_end="2026-12-31T16:00:00Z")
+        # Then: 같은 순간의 유닉스 시각을 쓴다(UTC 시각을 그대로 보여 주지 않는다)
+        self.assertEqual(embed["description"], "Epic · <t:1798732800:f>까지")
+
+    def test_시간대가_없는_종료_시각은_UTC로_본다(self):
+        embed = self.first_embed(free_end=datetime(2026, 12, 31, 16, 0, 0))
+        self.assertIn("<t:1798732800:f>", embed["description"])
 
     def test_이미지가_있으면_썸네일로_붙인다(self):
         self.assertEqual(self.first_embed(image_url="https://img.example/a.png")["thumbnail"],
@@ -105,6 +112,16 @@ class Discord_게임별_임베드(base.알림_환경):
         self.assertLessEqual(len(body["embeds"][0]["title"]), 256)
         self.assertNotIn("url", body["embeds"][0])
         self.assertEqual(body["allowed_mentions"], {"parse": []})
+
+    def test_같은_주소의_게임이_한_메시지에_여러_개면_첫_카드에만_링크를_건다(self):
+        # Given: 게임 링크를 못 찾아 같은 공통 주소를 가진 게임 두 개와 다른 주소의 게임 하나
+        shared = "https://freebies.indiegala.com/"
+        items = [base.game("a", platform="indiegala"), base.game("b", platform="indiegala"), base.game("c")]
+        items[0]["store_url"] = items[1]["store_url"] = shared
+        self.notify(items)
+        # Then: 같은 주소는 한 번만 쓰고, 다른 주소는 그대로 쓴다(디스코드가 같은 주소의 카드를 합치지 않게)
+        urls = [embed.get("url") for embed in self.poster.posts[0][1]["embeds"]]
+        self.assertEqual(urls, [shared, None, "https://store.example/app/c"])
 
     def test_임베드_합계가_6000자를_넘지_않는다(self):
         self.notify([base.game(f"g{i}", title="T" * 400, platform="epic") for i in range(10)])
