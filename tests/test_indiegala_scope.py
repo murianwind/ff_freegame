@@ -24,7 +24,7 @@ class _Settings:
 
 
 class _Query:
-    """query(Model) 은 행 객체를, query(열, 열, 열) 은 (external_id, notified, is_free_period) 튜플을 준다."""
+    """query(Model) 은 행 객체를, query(열, 열) 은 (external_id, notified) 튜플을 준다."""
 
     def __init__(self, rows, columns):
         self.rows, self.columns, self.platform = rows, columns, None
@@ -36,7 +36,7 @@ class _Query:
     def all(self):
         rows = [row for row in self.rows if row.platform == self.platform]
         if self.columns:
-            return [(row.external_id, row.notified, row.is_free_period) for row in rows]
+            return [(row.external_id, row.notified) for row in rows]
         return rows
 
 

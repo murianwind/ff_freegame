@@ -22,7 +22,7 @@ package_name = P.package_name
 _fetch_lock = threading.Lock()
 # 수집 직후 발송과 재시도 발송이 같은 게임의 알림 상태를 동시에 바꾸지 않게 한다.
 _notify_lock = threading.RLock()
-_retry_queue = notifier.RetryQueue(guard=_notify_lock)
+_retry_queue = notifier.RetryQueue()
 MAX_GAMES_PER_ROUND = 10
 INDIEGALA_SEEN_SETTING_KEY = "indiegala_seen_games"
 INDIEGALA_MAX_DISPLAY_DAYS = 14
@@ -48,35 +48,8 @@ def _enabled_sources():
     return enabled
 
 
-def _is_free_now(item, source):
-    if source == "epic":
-        # Epic은 공개 전(예정) 항목이나 Mystery Game 같은 자리표시 항목의 가격을 0으로
-        # 내려주므로, 가격이 아니라 "지금 진행 중인 무료 프로모션"인지만 본다.
-        return bool(item.get("is_free_period"))
+def _is_free_now(item):
     return bool(item.get("is_free_period")) or float(item.get("current_price") or 0) == 0
-
-
-def _is_epic_free_transition(item, existing):
-    """예정 상태로 저장된 Epic 게임이 이제 무료 진행 중으로 바뀌었는지."""
-    if existing is None or item.get("platform") != "epic":
-        return False
-    _, was_free = existing
-    return bool(item.get("is_free_period")) and not was_free
-
-
-def _is_pending_notification(item, existing):
-    """아직 사용자에게 알려야 하는 게임인지 판정한다.
-
-    existing: DB에 저장된 (notified, is_free_period) 또는 None(처음 보는 게임).
-    """
-    if existing is None:
-        return True
-    notified, _ = existing
-    if not notified:
-        return True
-    # Epic에서 예정 상태로 이미 알림이 나갔던 게임이 이제 무료 진행 중으로 바뀌면 다시 알린다.
-    # 다른 스토어는 가격 0 항목의 is_free_period가 달라질 수 있어 이 규칙을 적용하지 않는다.
-    return _is_epic_free_transition(item, existing)
 
 
 def _normalize_source(source):
@@ -125,7 +98,7 @@ def _split_source_payload(results):
         if normalized_source not in grouped:
             continue
         for item in items or []:
-            if not _is_free_now(item, normalized_source):
+            if not _is_free_now(item):
                 continue
             if str(item.get("platform") or "") not in ["", normalized_source]:
                 continue
@@ -549,29 +522,22 @@ class Logic(PluginModuleBase):
                         ModelFetchLog(source, "error", "fetch failed", 0).save()
                         logger.warning("FreeGame source=%s fetch failed: kept existing items", source)
                         continue
-                    # 재시도 취소부터 채널 기록 초기화(replace_source_items)까지를 한 잠금 안에서 해,
-                    # 실행 중인 재시도가 옛 기록을 초기화보다 늦게 남기지 않게 한다.
+                    # 실행 중인 재시도가 알림 상태를 기록하는 동안 같은 행을 바꾸지 않는다.
                     with _notify_lock:
-                        existing = {
-                            row[0]: (bool(row[1]), bool(row[2]))
+                        notified = {
+                            row[0]: bool(row[1])
                             for row in F.db.session.query(
                                 ModelFreeGameItem.external_id,
                                 ModelFreeGameItem.notified,
-                                ModelFreeGameItem.is_free_period,
                             )
                             .filter_by(platform=source)
                             .all()
                         }
                         for item in items:
                             external_id = str(item.get("external_id") or "")
-                            known = existing.get(external_id)
+                            # 처음 보거나 아직 알리지 않은 게임이 알림 대상이다.
                             # 예전에 저장하고 알렸던 IndieGala 게임이 다시 저장되는 경우(notified_before)는 다시 알리지 않는다.
-                            item["is_new"] = not item.get("notified_before") and _is_pending_notification(item, known)
-                            # Epic 예정 → 무료로 바뀌면 일부 채널만 받았더라도 채널별 기록을 지우고 처음부터 보낸다.
-                            # 예정 내용으로 잡혀 있던 재시도는 취소해 옛 내용이 나가지 않게 한다.
-                            item["reset_notify"] = _is_epic_free_transition(item, known)
-                            if item["reset_notify"]:
-                                _retry_queue.cancel(item)
+                            item["is_new"] = not item.get("notified_before") and not notified.get(external_id)
                         ModelFreeGameItem.replace_source_items(
                             source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK,
                             expired_ids=expired_ids.get(source, ()))
