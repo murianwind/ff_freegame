@@ -10,6 +10,7 @@ import logging
 import math
 import re
 import threading
+import time
 
 import requests
 
@@ -486,12 +487,7 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
             log.debug("Steam: skipping demo/trial: %s", title)
             return None
         game = _steam_game_dict(appid, detail)
-        if not (game and game.get("is_free_period")):
-            return None
-        kr_available = _steam_kr_available(appid)
-        if kr_available is not None:
-            game["kr_available"] = kr_available
-        return game
+        return game if game and game.get("is_free_period") else None
 
     results = FetchResult(keep_ids={f"steam_{aid}" for aid in skipped})
     with ThreadPoolExecutor(max_workers=8) as executor:
@@ -683,8 +679,7 @@ def fetch_gog_free():
         if curr > 0.0:
             continue
         slug = p.get("slug", "")
-        kr_available = _gog_kr_available(p.get("id"), title) if p.get("id") else None
-        game = {
+        results.append({
             "external_id": f"gog_{p.get('id', slug)}",
             "platform": "gog",
             "title": title,
@@ -698,10 +693,7 @@ def fetch_gog_free():
             "genres": [g.get("name", "") for g in (p.get("genres") or [])],
             "rating": float(p.get("reviewsRating") or 0),
             "rating_count": int(p.get("reviewsCount") or 0),
-        }
-        if kr_available is not None:
-            game["kr_available"] = kr_available
-        results.append(game)
+        })
     return results
 
 
@@ -788,6 +780,39 @@ _SOURCE_FETCHERS = {
     "gog": {"gog": "fetch_gog_free"},
     "indiegala": {"indiegala": "fetch_indiegala_deals", "indiegala_free": "fetch_indiegala_free"},
 }
+
+
+# 한국 판매 여부를 확인한 마지막 결과 {(플랫폼, external_id): (판매 여부, 확인한 시각)}.
+# 한 번 확인한 게임은 이후 조회가 실패해도 이 값을 쓴다. 제외하던 게임의 알림이 조회 실패 한 번으로 나가지 않게 한다.
+_KR_LAST_KNOWN = {}
+_KR_LAST_KNOWN_SECONDS = 7 * 24 * 3600
+
+
+def _remember_kr(key, value):
+    now = time.time()
+    if value is not None:
+        _KR_LAST_KNOWN[key] = (value, now)
+        return value
+    known = _KR_LAST_KNOWN.get(key)
+    return known[0] if known and now - known[1] < _KR_LAST_KNOWN_SECONDS else None
+
+
+def kr_available(game):
+    """한국에서 받을 수 있는지: True, 없는 게임이면 False, 판단할 수 없으면 None.
+
+    수집 때 이미 표시된 값(Epic, CheapShark의 Epic 상점 항목)이 있으면 그대로 쓰고, 없으면 Steam과 GOG는
+    알림을 보내기 직전에 한국 기준으로 조회한다. 알릴 게임만 조회하므로 수집 요청은 늘지 않는다.
+    """
+    if game.get("kr_available") is not None:
+        return game["kr_available"]
+    platform = str(game.get("platform") or "")
+    external_id = str(game.get("external_id") or "")
+    prefix, _, raw_id = external_id.partition("_")
+    if platform == "steam" and prefix == "steam" and raw_id.isdigit():
+        return _remember_kr((platform, external_id), _steam_kr_available(int(raw_id)))
+    if platform == "gog" and prefix == "gog" and raw_id:
+        return _remember_kr((platform, external_id), _gog_kr_available(raw_id, game.get("title") or ""))
+    return None
 
 
 # CheapShark의 Epic Games Store 상점 번호.

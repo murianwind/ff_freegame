@@ -350,8 +350,8 @@ def _give_up_send(channel, games):
 
 
 def _is_kr_unavailable(game):
-    """수집기가 한국에서 받을 수 없다고 확인한 게임. 확인하지 못한 게임은 알림 대상이다."""
-    return game.get("kr_available") is False
+    """한국에서 받을 수 없다고 확인한 게임. 확인하지 못한 게임은 알림 대상이다."""
+    return scraper.kr_available(game) is False
 
 
 class Logic(PluginModuleBase):
