@@ -8,13 +8,24 @@ log = logging.getLogger(__name__)
 # 실패한 채널만 5분, 15분, 30분 뒤에 다시 보낸다(최대 3번). 무료 게임은 시간이 중요해
 # 다음 수집 주기까지 기다리지 않는다.
 RETRY_DELAYS_SECONDS = (5 * 60, 15 * 60, 30 * 60)
-DISCORD_MESSAGE_LIMIT = 2000
 TELEGRAM_MESSAGE_LIMIT = 4096
 MESSAGE_SEPARATOR = "\n\n"
+# 한 번에 보내는 게임 수. 게임이 더 많으면 이 수만큼씩 끊어 전부 보낸다(Discord 임베드는 메시지당 10개까지).
+NOTIFY_BATCH_SIZE = 10
 
 
 def game_key(game):
     return (str(game.get("platform") or ""), str(game.get("external_id") or ""))
+
+
+def chunk_games(games, size=NOTIFY_BATCH_SIZE):
+    games = list(games)
+    return [games[start:start + size] for start in range(0, len(games), size)]
+
+
+def batch_header(header, index, total):
+    """여러 번에 나눠 보낼 때만 몇 번째인지 붙인다: "무료 게임 알림 (1/3)"."""
+    return header if total <= 1 else f"{header} ({index}/{total})"
 
 
 def build_messages(header, games, limit, format_line):
