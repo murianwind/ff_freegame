@@ -60,7 +60,9 @@ class STOVE_모든_페이지(unittest.TestCase):
         self.assertFalse(games.complete)
 
     def test_무료_게임이_없는_페이지만_있어도_다_읽었으면_완전한_결과다(self):
-        games = run_stove({PAGE1: "<div></div>", PAGE2: "<div></div>", PAGE3: "<div></div>"})
+        paid = ('<script type="application/json">{"list": [{"productNo": 5, "productName": "Paid",'
+                ' "originPrice": 15000, "salePrice": 9000}]}</script>')
+        games = run_stove({PAGE1: paid, PAGE2: paid, PAGE3: paid})
         self.assertEqual(list(games), [])
         self.assertTrue(games.complete)
 

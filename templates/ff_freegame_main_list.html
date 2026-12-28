@@ -274,15 +274,22 @@ function formatCountdown(endValue) {
   return `${minutes}분 남음`;
 }
 
+// 평점은 준 곳마다 척도가 다르다. CheapShark 경유 항목은 Steam 긍정 비율(%), GOG는 0~50(별 5개)이다.
+function ratingLabel(platform, rating) {
+  if (!(rating > 0)) return "";
+  if (platform === "gog") return `GOG ${(rating / 10).toFixed(1)}/5`;
+  if (platform === "cheapshark" || platform === "indiegala") return `Steam ${Math.round(rating)}`;
+  return "";
+}
+
 function gameCard(item) {
   const imageHtml = item.image_url
     ? `<img class="ffg-thumb" src="${escapeHtml(item.image_url)}" alt="" loading="lazy">`
     : `<div class="ffg-thumb-fallback"><i class="fa fa-gamepad"></i></div>`;
   const genres = Array.isArray(item.genres) ? item.genres.slice(0, 2) : [];
   const genreHtml = genres.map((genre) => `<span class="ffg-genre">${escapeHtml(genre)}</span>`).join("");
-  const ratingHtml = item.rating && Number(item.rating) > 0
-    ? `<span class="ffg-steam-rating">Steam ${Math.round(Number(item.rating))}</span>`
-    : "";
+  const ratingText = ratingLabel(item.platform, Number(item.rating || 0));
+  const ratingHtml = ratingText ? `<span class="ffg-steam-rating">${ratingText}</span>` : "";
   const mcScore = Number(item.metacritic_score || 0);
   const mcHtml = mcScore > 0
     ? `<span class="ffg-mc" title="Metacritic score">MC ${Math.round(mcScore)}</span>`

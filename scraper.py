@@ -62,6 +62,14 @@ class FetchResult(list):
         self.complete = complete
 
 
+def _require_list(value, label):
+    """응답에 있어야 할 목록이 없으면 "결과 없음"이 아니라 수집 실패다(차단·개편 응답도 200으로 온다)."""
+    if not isinstance(value, list):
+        log.warning("%s: unrecognized response", label)
+        raise FetchError(f"{label}: unrecognized response")
+    return value
+
+
 def _get(url, html=False, **kwargs):
     headers = _HTML_HEADERS if html else _HEADERS
     if "headers" not in kwargs:
@@ -237,6 +245,7 @@ def fetch_cheapshark_deals(min_discount=75, max_pages=3):
         except Exception as e:
             log.warning("CheapShark page %d failed: %s", page, e)
             raise FetchError("CheapShark fetch failed") from e
+        _require_list(deals, "CheapShark deals")
         if not deals:
             break
         for d in deals:
@@ -277,6 +286,7 @@ def fetch_indiegala_deals(min_discount=30, max_pages=3):
         except Exception as e:
             log.warning("CheapShark store=%s page %d failed: %s", store_id, page, e)
             raise FetchError(f"CheapShark store={store_id} fetch failed") from e
+        _require_list(deals, f"CheapShark store={store_id} deals")
         if not deals:
             break
         for d in deals:
@@ -302,7 +312,9 @@ _STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 def _steam_appdetails(appid: int):
     """상세 정보. Steam이 success=false로 답하면 None, 요청이 실패하면 예외를 그대로 올린다."""
     data = _get(_STEAM_APPDETAILS_URL, params={"appids": appid, "cc": "us", "l": "en"}).json()
-    app_data = data.get(str(appid), {})
+    if str(appid) not in data:
+        raise ValueError(f"Steam appdetails has no entry for {appid}")
+    app_data = data[str(appid)]
     if not app_data.get("success"):
         return None
     return app_data.get("data")
@@ -368,12 +380,18 @@ def _fetch_steam_search_appids(max_pages: int = 5) -> list:
                 "Referer": "https://store.steampowered.com/",
             })
             try:
-                j = resp.json()
-                html_chunk = j.get("results_html", "")
-            except Exception:
-                html_chunk = resp.text
+                payload = resp.json()
+            except ValueError:
+                payload, html_chunk = None, resp.text
+            else:
+                html_chunk = payload.get("results_html") if isinstance(payload, dict) else None
+                if not isinstance(html_chunk, str):
+                    raise FetchError("Steam search: unrecognized response")
             soup = BeautifulSoup(html_chunk, "html.parser")
             items = soup.find_all("a", attrs={"data-ds-appid": True})
+            # JSON이 아닌 응답은 게임 링크가 있을 때만 검색 결과로 인정한다.
+            if payload is None and not items:
+                raise FetchError("Steam search: unrecognized response")
             if not items:
                 break
             for a in items:
@@ -401,6 +419,10 @@ def _fetch_steam_featured_appids() -> list:
     except Exception as e:
         log.warning("Steam featuredcategories failed: %s", e)
         raise FetchError("Steam featuredcategories failed") from e
+    categories = data.values() if isinstance(data, dict) else []
+    if not any(isinstance(val, dict) and isinstance(val.get("items"), list) for val in categories):
+        log.warning("Steam featuredcategories: unrecognized response")
+        raise FetchError("Steam featuredcategories: unrecognized response")
     target_keys = {"specials", "coming_soon", "top_sellers", "new_releases", "free_to_play", "weekend_deals"}
     for key, val in data.items():
         if not isinstance(val, dict):
@@ -473,6 +495,15 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
 _EPIC_GQL_URL = "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions"
 _EPIC_INVALID_SLUGS = {"home", "", "/home", "[]"}
 _DEMO_TITLE_RE = re.compile(r"\b(demo|prologue|trial|playtest|beta|free\s*to\s*play|f2p)\b", re.IGNORECASE)
+def _epic_elements(data):
+    """freeGamesPromotions 응답의 게임 목록. 그 자리에 목록이 없으면 None."""
+    try:
+        elements = data["data"]["Catalog"]["searchStore"]["elements"]
+    except (KeyError, TypeError, IndexError):
+        return None
+    return elements if isinstance(elements, list) else None
+
+
 # 한국 상점 페이지에 뜨는 "출시 절차 확인/준비 중" 문구 — 이 게임은 국내에서 다운로드가 불가능하다.
 def _fetch_epic_kr_catalog():
     """KR 국가 기준 무료 프로모션 목록을 조회해 (id 집합, 제목 집합)을 반환한다.
@@ -488,7 +519,10 @@ def _fetch_epic_kr_catalog():
     except Exception as e:
         log.warning("Epic KR catalog fetch failed(전체 '이용가능' 처리): %s", e)
         return None
-    elements = data.get("data", {}).get("Catalog", {}).get("searchStore", {}).get("elements", [])
+    elements = _epic_elements(data)
+    if elements is None:
+        log.warning("Epic KR catalog: unrecognized response(전체 '이용가능' 처리)")
+        return None
     ids = {str(el.get("id") or "") for el in elements if el.get("id")}
     titles = {str(el.get("title") or "").strip().lower() for el in elements if el.get("title")}
     return ids, titles
@@ -513,12 +547,13 @@ def _epic_store_url(el):
 
 
 def fetch_epic_free():
+    """지금 무료 프로모션이 진행 중인 게임만 돌려준다(예정 게임은 수집하지 않는다)."""
     try:
         data = _get(_EPIC_GQL_URL, params={"locale": "en", "country": "US", "allowCountries": "US"}).json()
     except Exception as e:
         log.warning("Epic fetch failed: %s", e)
         raise FetchError("Epic fetch failed") from e
-    elements = data.get("data", {}).get("Catalog", {}).get("searchStore", {}).get("elements", [])
+    elements = _require_list(_epic_elements(data), "Epic elements")
     results = []
     seen_titles = set()
     for el in elements:
@@ -527,44 +562,23 @@ def fetch_epic_free():
             continue
         promo = el.get("promotions") or {}
         offers = [o for g in (promo.get("promotionalOffers") or []) for o in (g.get("promotionalOffers") or [])]
-        upcoming = [o for g in (promo.get("upcomingPromotionalOffers") or []) for o in (g.get("promotionalOffers") or [])]
         price_info = (el.get("price") or {}).get("totalPrice") or {}
         decimals = (price_info.get("currencyInfo") or {}).get("decimals", 2)
-        divisor = 10 ** decimals
-        original = (price_info.get("originalPrice") or 0) / divisor
-        disc_price = (price_info.get("discountPrice") or price_info.get("originalPrice") or 0) / divisor
+        original = (price_info.get("originalPrice") or 0) / 10 ** decimals
         free_end = None
         is_free_now = False
-        active_disc_pct = None
         for o in offers:
             ds = o.get("discountSetting", {})
-            if ds.get("discountType") == "PERCENTAGE":
-                pct = ds.get("discountPercentage", 100)
-                if pct == 0:
-                    is_free_now = True
-                    free_end = parse_iso(o.get("endDate"))
-                    break
-                active_disc_pct = pct
-        is_upcoming_free = False
+            if ds.get("discountType") == "PERCENTAGE" and ds.get("discountPercentage", 100) == 0:
+                is_free_now = True
+                free_end = parse_iso(o.get("endDate"))
+                break
         if not is_free_now:
-            for o in upcoming:
-                ds = o.get("discountSetting", {})
-                if ds.get("discountType") == "PERCENTAGE" and ds.get("discountPercentage", 100) == 0:
-                    is_upcoming_free = True
-                    free_end = parse_iso(o.get("endDate"))
-                    break
-        if not is_free_now and not is_upcoming_free:
             continue
         title_key = title.lower()
         if title_key in seen_titles:
             continue
         seen_titles.add(title_key)
-        if is_free_now:
-            current_price = 0.0
-            discount_pct = 100
-        else:
-            current_price = disc_price
-            discount_pct = active_disc_pct if active_disc_pct is not None else (round((1 - disc_price / original) * 100) if original > 0 else 0)
         image_url = ""
         for img in el.get("keyImages") or []:
             if img.get("type") in ("DieselStoreFrontWide", "OfferImageWide", "Thumbnail"):
@@ -578,9 +592,9 @@ def fetch_epic_free():
             "image_url": image_url,
             "store_url": _epic_store_url(el),
             "original_price": original,
-            "current_price": current_price,
-            "discount_pct": discount_pct,
-            "is_free_period": is_free_now,
+            "current_price": 0.0,
+            "discount_pct": 100,
+            "is_free_period": True,
             "free_end": free_end,
             "genres": genres,
             "rating": 0.0,
@@ -616,8 +630,9 @@ def fetch_gog_free():
     except Exception as e:
         log.warning("GOG fetch failed: %s", e)
         raise FetchError("GOG fetch failed") from e
+    products = _require_list(data.get("products") if isinstance(data, dict) else None, "GOG products")
     results = []
-    for p in data.get("products", []):
+    for p in products:
         title = (p.get("title") or "").strip()
         if not title or _DEMO_TITLE_RE.search(title):
             continue
@@ -659,8 +674,10 @@ def fetch_indiegala_free():
     except Exception as e:
         log.warning("IndieGala freebies fetch failed: %s", e)
         raise FetchError("IndieGala freebies fetch failed") from e
+    cards = soup.find_all("div", class_="products-col-inner")
     results = []
-    for col in soup.find_all("div", class_="products-col-inner"):
+    parse_failed = False
+    for col in cards:
         try:
             img = col.find("img")
             if not img:
@@ -696,9 +713,14 @@ def fetch_indiegala_free():
                 "rating": 0.0,
                 "rating_count": 0,
             })
-        except Exception:
-            continue
-    return results
+        except Exception as e:
+            log.warning("IndieGala freebies card skipped: %s", e)
+            parse_failed = True
+    if not results:
+        # freebies 페이지는 늘 게임을 걸어 두므로, 읽은 카드가 하나도 없으면 차단·개편된 페이지로 본다.
+        log.warning("IndieGala freebies: unrecognized page (cards=%d)", len(cards))
+        raise FetchError("IndieGala freebies: unrecognized page")
+    return FetchResult(results, complete=not parse_failed)
 
 
 _STOVE_BASE = "https://store.onstove.com"
@@ -879,6 +901,18 @@ _STOVE_GAME_LINK_RE = re.compile(r"/games/(\d+)")
 _STOVE_CARD_MAX_DEPTH = 8
 
 
+def _stove_has_products(payloads, soup):
+    """목록 페이지에 상품이 하나라도 보이는지. 없으면 마크업이 바뀌었거나 차단 페이지로 본다.
+
+    무료 게임이 없는 것은 정상이므로 가격은 따지지 않고, 내장 JSON의 상품 데이터(번호와 이름)나
+    게임 상세 링크가 있는지만 본다.
+    """
+    for payload in payloads:
+        if any(_pick(item, _STOVE_ID_KEYS) and _pick(item, _STOVE_TITLE_KEYS) for item in _iter_dicts(payload)):
+            return True
+    return any(_STOVE_GAME_LINK_RE.search(str(a.get("href") or "")) for a in soup.find_all("a", href=True))
+
+
 def _stove_linked_game_ids(block):
     """블록(자신 포함) 안의 상세 링크가 가리키는 게임 번호들."""
     anchors = [block] if getattr(block, "name", None) == "a" else []
@@ -1019,8 +1053,8 @@ def fetch_stove_free():
     except Exception as e:
         log.warning("STOVE session bootstrap failed: %s", e)
 
-    fetched_any_page = False
-    page_failed = False  # 읽지 못한 목록 페이지가 있으면 일부만 읽은 결과다
+    read_any_page = False
+    page_failed = False  # 읽지 못했거나 알아볼 수 없는 목록 페이지가 있으면 일부만 읽은 결과다
 
     games = []
     for page_url in _STOVE_PAGE_URLS:
@@ -1030,17 +1064,23 @@ def fetch_stove_free():
             log.warning("STOVE page fetch failed: %s (%s)", page_url, e)
             page_failed = True
             continue
-        fetched_any_page = True
+
+        payloads = _stove_extract_json(html)
+        if not _stove_has_products(payloads, collector.soup(html)):
+            log.warning("STOVE page unrecognized (no products): %s", page_url)
+            page_failed = True
+            continue
+        read_any_page = True
 
         # 세 목록 페이지를 모두 읽는다. 같은 게임은 collector.seen으로 한 번만 담는다.
         page_games = []
-        for payload in _stove_extract_json(html):
+        for payload in payloads:
             page_games.extend(collector.from_payload(payload))
         if not page_games:
             page_games = collector.from_html_links(html)
         games.extend(page_games)
 
-    if not fetched_any_page:
+    if not read_any_page:
         raise FetchError("STOVE pages fetch failed")
     log.info("STOVE free: %d game(s) found, %d unchecked, complete=%s",
              len(games), len(collector.unchecked_ids), not page_failed)

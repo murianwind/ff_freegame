@@ -60,17 +60,6 @@ class 채널별_알림_상태(unittest.TestCase):
                          {("steam", "a"): ({"discord"}, {"telegram"})})
         self.assertEqual(self.row.as_dict()["notify_failed"], ["Telegram"])
 
-    def test_Epic_재알림_대상이_되면_이전_채널_기록을_지운다(self):
-        # Given: 예정 상태로 알림이 나간 게임
-        self.Item.add_notify_channel([self.game], "discord", "sent")
-        self.Item.add_notify_channel([self.game], "telegram", "failed")
-        self.row.notified = True
-        # When: 무료로 열려 다시 알림 대상이 된다
-        self.Item.upsert(dict(self.game, reset_notify=True))
-        # Then
-        self.assertFalse(self.row.notified)
-        self.assertEqual(self.Item.notify_channel_state([self.game]), {("steam", "a"): (set(), set())})
-        self.assertEqual(self.row.as_dict()["notify_failed"], [])
 
 
 if __name__ == "__main__":

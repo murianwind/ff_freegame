@@ -176,11 +176,11 @@ class 알림이_꺼져_있을_때(unittest.TestCase):
         class _Store:
             def mark_notified(self, items):
                 for item in items:
-                    store[item["external_id"]] = (True, bool(item.get("is_free_period")))
+                    store[item["external_id"]] = True
 
         def collect():
             item = {"external_id": "a", "platform": "steam", "title": "A", "is_free_period": True}
-            item["is_new"] = logic._is_pending_notification(item, store.get("a"))
+            item["is_new"] = not store.get("a")
             return [item]
 
         post = mock.Mock(return_value=types.SimpleNamespace(raise_for_status=lambda: None))
