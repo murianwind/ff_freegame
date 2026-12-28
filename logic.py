@@ -445,11 +445,13 @@ class Logic(PluginModuleBase):
                         ModelFreeGameItem.replace_source_items(
                             source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK)
                         if source == "indiegala":
-                            # 이전 버전에서 알린 게임은 알림 완료로 저장하고, 예전 기록은 한 번 쓰고 비운다.
+                            # 이전 버전에서 알린 게임은 알림 완료로 저장한다. 예전 기록은 다 읽은 수집에서만 비운다
+                            # (일부만 읽은 수집에서 비우면 못 읽은 게임이 다음 수집에서 다시 알림으로 나간다).
                             if legacy_notified:
                                 ModelFreeGameItem.mark_notified(
                                     [item for item in items if str(item.get("external_id") or "") in legacy_notified])
-                            _clear_legacy_indiegala_seen()
+                            if state == SOURCE_OK:
+                                _clear_legacy_indiegala_seen()
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)

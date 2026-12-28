@@ -70,6 +70,18 @@ class IndieGala_기간_제한_없음(수집_환경):
                            settings={"indiegala_seen_games": json.dumps(legacy)})
         self.assertEqual(self.settings.values["indiegala_seen_games"], "{}")
 
+    def test_일부만_읽은_수집에서는_예전_기록을_비우지_않는다(self):
+        # Given: 예전 기록에 알림 완료로 남은 게임이 있고, 이번 수집은 freebies가 실패해 일부만 읽었다
+        legacy = json.dumps({"old": {"first": "2026-11-01T00:00:00", "last": "2026-12-28T00:00:00", "notified": True}})
+        self.run_scheduler(self.results(indiegala=[], indiegala_free=None), settings={"indiegala_seen_games": legacy})
+        # Then: 기록이 남아 있다
+        self.assertEqual(self.settings.values["indiegala_seen_games"], legacy)
+        # When: 다음 정상 수집에서 그 게임이 다시 나온다
+        self.run_scheduler(self.results(indiegala_free=[ig("old")]), settings={"indiegala_seen_games": legacy})
+        # Then: 다시 알리지 않고, 기록은 이제 비운다
+        self.assertEqual([i["is_new"] for i in self.items.replaced["indiegala"]], [False])
+        self.assertEqual(self.settings.values["indiegala_seen_games"], "{}")
+
     def test_예전_기록이_없거나_깨져_있어도_수집은_계속된다(self):
         for raw in ("", "not json", "[]"):
             with self.subTest(raw=raw):
