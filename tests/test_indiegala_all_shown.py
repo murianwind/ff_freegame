@@ -1,5 +1,6 @@
 """BDD 스타일 검증: IndieGala는 체험판/프롤로그를 빼고, 페이지에 있는 게임은 기간과 상관없이 모두 보여 준다."""
 import importlib.util
+import json
 import types
 import unittest
 from unittest import mock
@@ -49,6 +50,31 @@ class IndieGala_기간_제한_없음(수집_환경):
         self.assertEqual(set(saved), {"old", "new"})
         self.assertFalse(saved["old"]["is_new"])
         self.assertTrue(saved["new"]["is_new"])
+
+    def test_예전_기록에_알림_완료로_남은_게임은_업데이트_뒤_첫_수집에서_다시_알리지_않는다(self):
+        # Given: 14일이 지나 DB 행이 지워졌지만, 예전 표시 기록에는 알림 완료로 남은 게임이 아직 페이지에 있다
+        legacy = {"old": {"first": "2026-11-01T00:00:00", "last": "2026-12-28T00:00:00", "notified": True},
+                  "never": {"first": "2026-11-01T00:00:00", "last": "2026-12-28T00:00:00", "notified": False},
+                  "text": "2026-11-01T00:00:00"}
+        # When
+        self.run_scheduler(self.results(indiegala_free=[ig("old"), ig("never"), ig("text"), ig("fresh")]),
+                           settings={"indiegala_seen_games": json.dumps(legacy)})
+        # Then: 알림 완료 기록이 있는 게임만 알림 대상에서 빠지고 알림 완료로 저장된다
+        saved = {i["external_id"]: i["is_new"] for i in self.items.replaced["indiegala"]}
+        self.assertEqual(saved, {"old": False, "never": True, "text": True, "fresh": True})
+        self.assertEqual(self.items.marked, ["old"])
+
+    def test_예전_기록은_한_번_쓰고_비운다(self):
+        legacy = {"old": {"first": "2026-11-01T00:00:00", "last": "2026-12-28T00:00:00", "notified": True}}
+        self.run_scheduler(self.results(indiegala_free=[ig("old")]),
+                           settings={"indiegala_seen_games": json.dumps(legacy)})
+        self.assertEqual(self.settings.values["indiegala_seen_games"], "{}")
+
+    def test_예전_기록이_없거나_깨져_있어도_수집은_계속된다(self):
+        for raw in ("", "not json", "[]"):
+            with self.subTest(raw=raw):
+                self.run_scheduler(self.results(indiegala_free=[ig("a")]), settings={"indiegala_seen_games": raw})
+                self.assertEqual([i["external_id"] for i in self.items.replaced["indiegala"]], ["a"])
 
     def test_표시_기간용_코드는_남아_있지_않다(self):
         for name in ("INDIEGALA_MAX_DISPLAY_DAYS", "INDIEGALA_SEEN_SETTING_KEY", "_filter_indiegala_items",

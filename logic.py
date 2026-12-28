@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import html
+import json
 import threading
 import traceback
 from datetime import datetime
@@ -22,6 +23,8 @@ _fetch_lock = threading.Lock()
 _notify_lock = threading.RLock()
 _retry_queue = notifier.RetryQueue()
 MAX_GAMES_PER_ROUND = 10
+# 예전 버전이 IndieGala 게임의 알림 완료를 남기던 설정. 업데이트 뒤 첫 수집에서 한 번 읽고 비운다.
+LEGACY_INDIEGALA_SEEN_KEY = "indiegala_seen_games"
 
 SOURCE_LABELS = {
     "epic": "Epic",
@@ -104,6 +107,22 @@ def _split_source_payload(results):
             item["platform"] = normalized_source
             grouped[normalized_source].append(item)
     return grouped
+
+
+def _legacy_notified_indiegala_ids():
+    """예전 표시 기록에 알림 완료로 남은 IndieGala 게임. 14일이 지나 행이 지워졌다가 다시 저장돼도 다시 알리지 않는 데 쓴다."""
+    try:
+        data = json.loads(ModelSetting.get(LEGACY_INDIEGALA_SEEN_KEY) or "{}")
+    except Exception:
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    return {str(key) for key, value in data.items() if isinstance(value, dict) and value.get("notified")}
+
+
+def _clear_legacy_indiegala_seen():
+    if (ModelSetting.get(LEGACY_INDIEGALA_SEEN_KEY) or "{}") != "{}":
+        ModelSetting.set(LEGACY_INDIEGALA_SEEN_KEY, "{}")
 
 
 def _format_game_line(game, bold_open, bold_close, escape=str, max_len=None):
@@ -418,12 +437,19 @@ class Logic(PluginModuleBase):
                             .filter_by(platform=source)
                             .all()
                         }
+                        legacy_notified = _legacy_notified_indiegala_ids() if source == "indiegala" else set()
                         for item in items:
                             external_id = str(item.get("external_id") or "")
                             # 처음 보거나 아직 알리지 않은 게임이 알림 대상이다.
-                            item["is_new"] = not notified.get(external_id)
+                            item["is_new"] = not notified.get(external_id) and external_id not in legacy_notified
                         ModelFreeGameItem.replace_source_items(
                             source, items, keep_ids=keep_ids, delete_missing=state == SOURCE_OK)
+                        if source == "indiegala":
+                            # 이전 버전에서 알린 게임은 알림 완료로 저장하고, 예전 기록은 한 번 쓰고 비운다.
+                            if legacy_notified:
+                                ModelFreeGameItem.mark_notified(
+                                    [item for item in items if str(item.get("external_id") or "") in legacy_notified])
+                            _clear_legacy_indiegala_seen()
                     ModelFetchLog(source, state, "", len(items)).save()
                     logger.info("FreeGame source=%s saved=%d", source, len(items))
                     fresh_free_games.extend(items)

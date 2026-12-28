@@ -44,7 +44,7 @@ class _Items:
     external_id = notified = is_free_period = None
 
     def __init__(self):
-        self.replaced, self.options = {}, {}
+        self.replaced, self.options, self.marked = {}, {}, []
 
     def replace_source_items(self, source, items, keep_ids=(), delete_missing=True):
         self.replaced[source] = list(items)
@@ -57,7 +57,7 @@ class _Items:
         pass
 
     def mark_notified(self, items):
-        pass
+        self.marked.extend(item["external_id"] for item in items)
 
 
 class _FetchLog:
@@ -79,8 +79,10 @@ def row(ext, platform="indiegala", days_ago=1, notified=True):
 
 
 class 수집_환경(unittest.TestCase):
-    def run_scheduler(self, results, rows=(), disabled=()):
+    def run_scheduler(self, results, rows=(), disabled=(), settings=None):
         self.items = _Items()
+        self.settings = _Settings(disabled)
+        self.settings.values.update(settings or {})
         self.fetch_args = []
         rows = list(rows)
         fake_F = types.SimpleNamespace(
@@ -94,7 +96,7 @@ class 수집_환경(unittest.TestCase):
 
         with mock.patch.object(logic, "F", fake_F), \
                 mock.patch.object(logic, "ModelFreeGameItem", self.items), \
-                mock.patch.object(logic, "ModelSetting", _Settings(disabled)), \
+                mock.patch.object(logic, "ModelSetting", self.settings), \
                 mock.patch.object(logic, "ModelFetchLog", _FetchLog), \
                 mock.patch.object(logic.scraper, "fetch_all", fetch_all, create=True):
             logic.Logic.scheduler_function(types.SimpleNamespace(_notify=lambda games: None))
