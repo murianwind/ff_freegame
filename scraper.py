@@ -10,6 +10,7 @@ import logging
 import math
 import re
 import threading
+import time
 
 import requests
 
@@ -318,6 +319,18 @@ def _steam_appdetails(appid: int):
     return app_data.get("data")
 
 
+def _steam_kr_available(appid: int):
+    """한국에서 받을 수 있는지. 한국 기준 조회가 success=false면 False(Steam이 지역 제한 앱에 주는 응답),
+    success=true면 True. 조회가 실패했거나 응답에 항목이 없으면 판단할 수 없어 None이다."""
+    try:
+        data = _get(_STEAM_APPDETAILS_URL, params={"appids": appid, "cc": "kr", "l": "en"}).json()
+        entry = data[str(appid)]
+        return bool(entry["success"])
+    except Exception as e:
+        log.warning("Steam KR availability unknown for %s: %s", appid, e)
+        return None
+
+
 def _steam_game_dict(appid: int, detail: dict):
     price_overview = detail.get("price_overview") or {}
     original = price_overview.get("initial", 0) / 100
@@ -615,6 +628,28 @@ def fetch_epic_free():
 _GOG_CATALOG_URL = "https://catalog.gog.com/v1/catalog"
 
 
+def _gog_search_ids(title, country):
+    """제목으로 GOG 카탈로그를 검색해 그 나라에서 보이는 상품 id 집합을 돌려준다. 응답 모양이 다르면 예외."""
+    data = _get(_GOG_CATALOG_URL, params={
+        "limit": 48, "query": f"like:{title}", "productType": "in:game",
+        "countryCode": country, "locale": "en-US",
+    }).json()
+    products = _require_list(data.get("products") if isinstance(data, dict) else None, "GOG search products")
+    return {str(p.get("id")) for p in products if isinstance(p, dict)}
+
+
+def _gog_kr_available(product_id, title):
+    """한국에서 받을 수 있는지. 미국 검색에는 나오는데 한국 검색에는 없을 때만 False다.
+    미국 검색에서도 못 찾는 게임은 검색 자체를 믿을 수 없어 None(판단 불가)이다. 조회 실패도 None이다."""
+    try:
+        if str(product_id) not in _gog_search_ids(title, "US"):
+            return None
+        return str(product_id) in _gog_search_ids(title, "KR")
+    except Exception as e:
+        log.warning("GOG KR availability unknown for %s: %s", title, e)
+        return None
+
+
 def fetch_gog_free():
     try:
         data = _get(_GOG_CATALOG_URL, params={
@@ -747,6 +782,54 @@ _SOURCE_FETCHERS = {
 }
 
 
+# 한국 판매 여부를 확인한 마지막 결과 {(플랫폼, external_id): (판매 여부, 확인한 시각)}.
+# 한 번 확인한 게임은 이후 조회가 실패해도 이 값을 쓴다. 제외하던 게임의 알림이 조회 실패 한 번으로 나가지 않게 한다.
+_KR_LAST_KNOWN = {}
+_KR_LAST_KNOWN_SECONDS = 7 * 24 * 3600
+
+
+def _remember_kr(key, value):
+    now = time.time()
+    if value is not None:
+        _KR_LAST_KNOWN[key] = (value, now)
+        return value
+    known = _KR_LAST_KNOWN.get(key)
+    return known[0] if known and now - known[1] < _KR_LAST_KNOWN_SECONDS else None
+
+
+def kr_available(game):
+    """한국에서 받을 수 있는지: True, 없는 게임이면 False, 판단할 수 없으면 None.
+
+    수집 때 이미 표시된 값(Epic, CheapShark의 Epic 상점 항목)이 있으면 그대로 쓰고, 없으면 Steam과 GOG는
+    알림을 보내기 직전에 한국 기준으로 조회한다. 알릴 게임만 조회하므로 수집 요청은 늘지 않는다.
+    """
+    if game.get("kr_available") is not None:
+        return game["kr_available"]
+    platform = str(game.get("platform") or "")
+    external_id = str(game.get("external_id") or "")
+    prefix, _, raw_id = external_id.partition("_")
+    if platform == "steam" and prefix == "steam" and raw_id.isdigit():
+        return _remember_kr((platform, external_id), _steam_kr_available(int(raw_id)))
+    if platform == "gog" and prefix == "gog" and raw_id:
+        return _remember_kr((platform, external_id), _gog_kr_available(raw_id, game.get("title") or ""))
+    return None
+
+
+# CheapShark의 Epic Games Store 상점 번호.
+_CS_EPIC_STORE_ID = "25"
+
+
+def _copy_epic_kr_to_cheapshark(data):
+    """CheapShark의 Epic 상점 항목은 같은 제목의 Epic 수집 결과가 한국 미출시면 똑같이 표시한다.
+    Epic 수집이 실패했거나 제목이 같지 않으면 아무것도 하지 않는다(알림에서 빠지지 않는다)."""
+    blocked = {str(g.get("title") or "").strip().lower() for g in data.get("epic") or []
+               if g.get("kr_available") is False}
+    for game in data.get("cheapshark") or []:
+        store_id = str(game.get("external_id") or "").rsplit("_", 1)[-1]
+        if store_id == _CS_EPIC_STORE_ID and str(game.get("title") or "").strip().lower() in blocked:
+            game["kr_available"] = False
+
+
 def fetch_all(enabled_sources=None):
     """켜 둔 출처만 수집한다(None이면 전부). 실패한 수집원은 값이 None이다(결과 없음인 []과 구분)."""
     sources = _SOURCE_FETCHERS if enabled_sources is None else enabled_sources
@@ -760,4 +843,5 @@ def fetch_all(enabled_sources=None):
             except Exception as e:
                 log.warning("FreeGame source=%s fetch failed: %s", source, e)
                 data[source] = None
+    _copy_epic_kr_to_cheapshark(data)
     return data
