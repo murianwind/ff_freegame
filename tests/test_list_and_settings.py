@@ -112,7 +112,6 @@ class 예전_스케줄_설정_이전(unittest.TestCase):
 class 쓰지_않는_free_start(unittest.TestCase):
     def test_수집_항목에_free_start가_없다(self):
         cs = scraper._cs_deal({"gameID": "1", "storeID": "2", "title": "C", "normalPrice": "9", "salePrice": "0"})
-        stove = scraper._stove_game("9", "S", "", "https://store.onstove.com/ko/games/9", 1000.0, 100)
         element = {"id": "e1", "title": "Free Epic", "price": {"totalPrice": {"originalPrice": 1999}},
                    "promotions": {"promotionalOffers": [{"promotionalOffers": [{
                        "startDate": "2026-12-18T16:00:00.000Z", "endDate": "2026-12-25T16:00:00.000Z",
@@ -121,7 +120,7 @@ class 쓰지_않는_free_start(unittest.TestCase):
         with mock.patch.object(scraper, "_get", return_value=resp), \
                 mock.patch.object(scraper, "_fetch_epic_kr_catalog", return_value=None):
             epic = scraper.fetch_epic_free()[0]
-        for item in (cs, stove, epic):
+        for item in (cs, epic):
             with self.subTest(item=item["external_id"]):
                 self.assertNotIn("free_start", item)
         self.assertIsNotNone(epic["free_end"])
