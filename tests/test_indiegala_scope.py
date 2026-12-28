@@ -104,7 +104,7 @@ class 수집_환경(unittest.TestCase):
 
     @staticmethod
     def results(**overrides):
-        data = {"epic": [], "steam": [], "cheapshark": [], "gog": [], "indiegala": [], "indiegala_free": [], "stove": []}
+        data = {"epic": [], "steam": [], "cheapshark": [], "gog": [], "indiegala": [], "indiegala_free": []}
         data.update(overrides)
         return data
 
@@ -232,7 +232,7 @@ class 켜_둔_출처만_수집(unittest.TestCase):
     def run_fetch_all(self, enabled):
         called = []
         names = ("fetch_epic_free", "fetch_steam_free", "fetch_cheapshark_deals", "fetch_gog_free",
-                 "fetch_indiegala_deals", "fetch_indiegala_free", "fetch_stove_free")
+                 "fetch_indiegala_deals", "fetch_indiegala_free")
         with contextlib.ExitStack() as stack:
             for name in names:
                 stack.enter_context(mock.patch.object(
@@ -252,8 +252,8 @@ class 켜_둔_출처만_수집(unittest.TestCase):
 
     def test_수집은_켜_둔_출처_목록으로_부른다(self):
         env = 수집_환경()
-        env.run_scheduler(env.results(), disabled={"steam", "stove"})
-        self.assertEqual(env.fetch_args, [set(logic.SOURCE_LABELS) - {"steam", "stove"}])
+        env.run_scheduler(env.results(), disabled={"steam", "gog"})
+        self.assertEqual(env.fetch_args, [set(logic.SOURCE_LABELS) - {"steam", "gog"}])
 
 
 class IndieGala_CheapShark_수집(unittest.TestCase):

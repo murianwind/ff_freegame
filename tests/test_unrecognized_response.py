@@ -9,9 +9,6 @@ from _stubs import load_scraper
 scraper = load_scraper()
 
 HAS_BS4 = importlib.util.find_spec("bs4") is not None
-BASE = "https://store.onstove.com"
-PAGE1, PAGE2, PAGE3 = (f"{BASE}/ko/store/Discount_Mall", f"{BASE}/ko/store/stoveindie",
-                       f"{BASE}/ko/games?priceFilter=FREE")
 
 
 def response(payload=None, text=""):
@@ -150,46 +147,6 @@ class IndieGala_freebies_응답_구조(unittest.TestCase):
             games = scraper.fetch_indiegala_free()
         self.assertEqual([g["title"] for g in games], ["A"])
         self.assertFalse(games.complete)
-
-
-class _Session:
-    def __init__(self, pages):
-        self.pages = pages
-
-    def get(self, url, **kwargs):
-        if url not in self.pages:
-            raise OSError(f"not found: {url}")
-        return types.SimpleNamespace(text=self.pages[url], raise_for_status=lambda: None)
-
-
-def run_stove(pages):
-    with mock.patch.object(scraper.requests, "Session", lambda: _Session(pages), create=True):
-        return scraper.fetch_stove_free()
-
-
-PAID_JSON = ('<script type="application/json">{"list": [{"productNo": 5, "productName": "Paid",'
-             ' "originPrice": 15000, "salePrice": 9000}]}</script>')
-PAID_LINK = '<a href="/ko/games/6"><h3>Paid</h3><span>₩9,000</span></a>'
-NO_PRODUCTS = '<html><script type="application/json">{"menu": [{"name": "home"}]}</script><div>점검 중</div></html>'
-
-
-@unittest.skipUnless(HAS_BS4, "beautifulsoup4 필요")
-class STOVE_응답_구조(unittest.TestCase):
-    def test_세_페이지_모두_상품이_없으면_실패다(self):
-        with self.assertRaises(scraper.FetchError):
-            run_stove({PAGE1: NO_PRODUCTS, PAGE2: "<div></div>", PAGE3: ""})
-
-    def test_한_페이지만_상품이_없으면_일부만_읽은_결과다(self):
-        with self.assertLogs(scraper.log, "WARNING") as logs:
-            games = run_stove({PAGE1: NO_PRODUCTS, PAGE2: PAID_JSON, PAGE3: PAID_LINK})
-        self.assertEqual(list(games), [])
-        self.assertFalse(games.complete)
-        self.assertIn(PAGE1, "\n".join(logs.output))
-
-    def test_상품은_있는데_무료가_없으면_완전한_결과다(self):
-        games = run_stove({PAGE1: PAID_JSON, PAGE2: PAID_JSON, PAGE3: PAID_LINK})
-        self.assertEqual(list(games), [])
-        self.assertTrue(games.complete)
 
 
 if __name__ == "__main__":

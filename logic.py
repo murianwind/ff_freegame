@@ -33,9 +33,13 @@ SOURCE_LABELS = {
     "steam": "Steam",
     "gog": "GOG",
     "indiegala": "IndieGala",
-    "stove": "STOVE",
     "cheapshark": "CheapShark",
 }
+# 더 이상 수집하지 않는 출처. 예전에 저장된 행은 수집 때마다 비운다.
+# STOVE는 무료로 받을 수 있는 게임을 주는 페이지가 없어 뺐다(체험판뿐이다).
+LEGACY_SOURCES = ("humble", "fanatical", "gmg", "directgames", "stove")
+
+
 def _truthy(value):
     return str(value).lower() == "true"
 
@@ -402,7 +406,6 @@ class Logic(PluginModuleBase):
         "source_steam_enabled": "True",
         "source_gog_enabled": "True",
         "source_indiegala_enabled": "True",
-        "source_stove_enabled": "True",
         "source_cheapshark_enabled": "True",
         "last_fetch_started": "",
         "last_fetch_finished": "",
@@ -510,7 +513,7 @@ class Logic(PluginModuleBase):
                         grouped.get("indiegala", []))
                 fresh_free_games = []
 
-                for legacy_source in ["humble", "fanatical", "gmg", "directgames"]:
+                for legacy_source in LEGACY_SOURCES:
                     ModelFreeGameItem.replace_source_items(legacy_source, [])
 
                 for source, items in grouped.items():
