@@ -1,4 +1,5 @@
 """BDD 스타일 검증: 알림 발송(로그에 비밀값 미노출, Telegram HTML 이스케이프, 알림 꺼짐 처리)."""
+import contextlib
 import types
 import unittest
 from unittest import mock
@@ -170,28 +171,54 @@ class 알림이_꺼져_있을_때(unittest.TestCase):
 
 
     def test_끈_채로_수집한_게임은_알림을_켠_뒤_다시_수집해도_발송되지_않는다(self):
-        # Given: 알림이 꺼진 상태에서 처음 본 게임을 수집했다
-        store = {}
+        # Given: 저장한 게임의 알림 상태를 DB처럼 들고 있는 저장소
+        notified = {}
 
-        class _Store:
-            def mark_notified(self, items):
-                for item in items:
-                    store[item["external_id"]] = True
+        class _Query:
+            def filter_by(self, platform):
+                self.platform = platform
+                return self
 
-        def collect():
-            item = {"external_id": "a", "platform": "steam", "title": "A", "is_free_period": True}
-            item["is_new"] = not store.get("a")
-            return [item]
+            def all(self):
+                # 저장한 게임은 Steam뿐이다.
+                return list(notified.items()) if self.platform == "steam" else []
 
+        def replace_source_items(source, rows, **kwargs):
+            for row in rows:
+                notified.setdefault(row["external_id"], False)
+
+        def mark_notified(games):
+            notified.update({item["external_id"]: True for item in games})
+
+        store = types.SimpleNamespace(
+            external_id=None, notified=None, ensure_schema=lambda: None, delete_not_in_sources=lambda sources: 0,
+            replace_source_items=replace_source_items, mark_notified=mark_notified,
+            notify_channel_state=lambda games: {}, add_notify_channel=lambda *a: None,
+            finish_notified=lambda *a: None)
+        fake_F = types.SimpleNamespace(
+            app=types.SimpleNamespace(app_context=contextlib.nullcontext),
+            db=types.SimpleNamespace(session=types.SimpleNamespace(query=lambda *a: _Query())))
+        results = {"steam": [{"external_id": "a", "platform": "steam", "title": "A",
+                              "is_free_period": True, "current_price": 0.0}]}
         post = mock.Mock(return_value=types.SimpleNamespace(raise_for_status=lambda: None))
-        with mock.patch.object(logic, "ModelFreeGameItem", _Store()), \
+        module = types.SimpleNamespace(_notify=lambda games: logic.Logic._notify(None, games))
+
+        def collect(**settings):
+            values = _Settings(source_steam_enabled="True", **settings)
+            values.set = lambda key, value: None
+            with mock.patch.object(logic, "ModelSetting", values):
+                logic.Logic.scheduler_function(module)
+
+        with mock.patch.object(logic, "F", fake_F), \
+                mock.patch.object(logic, "ModelFreeGameItem", store), \
+                mock.patch.object(logic, "ModelFetchLog", lambda *a: types.SimpleNamespace(save=lambda: None)), \
+                mock.patch.object(logic.scraper, "fetch_all", lambda *a: results, create=True), \
                 mock.patch.object(logic.requests, "post", post, create=True):
-            with mock.patch.object(logic, "ModelSetting", _Settings(notify_enabled="False")):
-                logic.Logic._notify(None, collect())
+            # 알림이 꺼진 상태에서 처음 본 게임을 수집했다
+            collect(notify_enabled="False")
+            self.assertEqual(notified, {"a": True})
             # When: 알림과 Telegram을 켜고 같은 게임을 다시 수집한다
-            on = _Settings(notify_telegram_bot_token=BOT_TOKEN, notify_telegram_chat_id="1")
-            with mock.patch.object(logic, "ModelSetting", on):
-                logic.Logic._notify(None, collect())
+            collect(notify_telegram_bot_token=BOT_TOKEN, notify_telegram_chat_id="1")
         # Then
         post.assert_not_called()
 
