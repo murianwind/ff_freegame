@@ -30,6 +30,10 @@ class Store:
 
     def __init__(self):
         self.sent, self.failed, self.notified = {}, {}, set()
+        self.peers = []  # DB에 남아 있는 Epic·CheapShark Epic 상점 행
+
+    def epic_store_peers(self):
+        return list(self.peers)
 
     def notify_channel_state(self, items):
         return {notifier.game_key(i): (set(self.sent.get(notifier.game_key(i), ())),

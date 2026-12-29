@@ -2,6 +2,7 @@
 import unittest
 
 import test_notify_retry as base
+from _stubs import load_scraper
 
 
 def epic(ext, title, is_new=True):
@@ -54,6 +55,54 @@ class 같은_게임은_한_번만_알린다(base.알림_환경):
     def test_플랫폼이_Epic이_아닌_같은_제목은_Epic으로_보지_않는다(self):
         self.notify([base.game("s1", title="Same Title", platform="steam"), cheapshark("cs_1_25", "Same Title")])
         self.assertEqual(sorted(self.titles()), ["🆕 Same Title", "🆕 Same Title"])
+
+
+def stored(platform, ext, title, notified=True):
+    return {"platform": platform, "external_id": ext, "title": title, "notified": notified}
+
+
+class 수집_결과_밖의_저장된_항목도_비교한다(base.알림_환경):
+    def setUp(self):
+        super().setUp()
+        self.settings.values["notify_telegram_bot_token"] = ""
+
+    def titles(self):
+        return [e["title"] for ch, body in self.poster.posts if ch == "discord" for e in body["embeds"]]
+
+    def test_Epic_수집이_실패한_주기에도_저장된_Epic_항목과_비교한다(self):
+        self.store.peers = [stored("epic", "e1", "The Survivalists")]
+        self.notify([cheapshark("cs_1_25", "The Survivalists")])
+        self.assertEqual(self.titles(), [])
+        self.assertIn("cs_1_25", self.store.notified)
+
+    def test_CheapShark를_먼저_알렸으면_뒤늦게_올라온_Epic은_알리지_않는다(self):
+        self.store.peers = [stored("cheapshark", "cs_1_25", "The Survivalists")]
+        self.notify([epic("e1", "The Survivalists")])
+        self.assertEqual(self.titles(), [])
+        self.assertIn("e1", self.store.notified)
+
+    def test_아직_알리지_않은_저장된_CheapShark_항목은_Epic을_막지_않는다(self):
+        self.store.peers = [stored("cheapshark", "cs_1_25", "The Survivalists", notified=False)]
+        self.notify([epic("e1", "The Survivalists")])
+        self.assertEqual(self.titles(), ["🆕 The Survivalists"])
+
+    def test_Epic_상점이_아닌_저장된_CheapShark_항목은_Epic을_막지_않는다(self):
+        self.store.peers = [stored("cheapshark", "cs_2_7", "The Survivalists")]
+        self.notify([epic("e1", "The Survivalists")])
+        self.assertEqual(self.titles(), ["🆕 The Survivalists"])
+
+    def test_저장된_항목이_없으면_그대로_알린다(self):
+        self.notify([epic("e1", "Only Epic")])
+        self.assertEqual(self.titles(), ["🆕 Only Epic"])
+
+
+class 같은_게임_판단_규칙은_한곳에_있다(unittest.TestCase):
+    def test_한국_미출시_표시도_알림_중복_제거와_같은_제목_규칙을_쓴다(self):
+        scraper = load_scraper()
+        data = {"epic": [{"title": "Alien: Isolation™", "kr_available": False}],
+                "cheapshark": [{"external_id": "cs_1_25", "title": "  ALIEN  Isolation "}]}
+        scraper._copy_epic_kr_to_cheapshark(data)
+        self.assertIs(data["cheapshark"][0].get("kr_available"), False)
 
 
 if __name__ == "__main__":
