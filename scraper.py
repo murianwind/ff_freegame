@@ -958,6 +958,19 @@ def _copy_epic_kr_to_cheapshark(data):
             game["kr_available"] = verdict[title_key(game)]
 
 
+def _copy_epic_image_to_cheapshark(data):
+    """CheapShark의 Epic 상점 항목은 같은 제목의 Epic 수집 결과가 있으면 Epic의 가로 이미지를 똑같이 쓴다.
+    CheapShark가 주는 Epic 이미지는 세로형이거나 Steam 이미지라 같은 게임인데 목록과 알림에서 다르게 보인다.
+    Epic 수집이 꺼졌거나 실패했거나 제목이 같지 않거나 Epic 이미지가 비어 있으면 원래 이미지를 그대로 둔다."""
+    images = {}
+    for g in data.get("epic") or []:
+        if g.get("image_url") and title_key(g):
+            images.setdefault(title_key(g), g["image_url"])
+    for game in data.get("cheapshark") or []:
+        if is_cheapshark_epic_store(game) and title_key(game) in images:
+            game["image_url"] = images[title_key(game)]
+
+
 def fetch_all(enabled_sources=None):
     """켜 둔 출처만 수집한다(None이면 전부). 실패한 수집원은 값이 None이다(결과 없음인 []과 구분)."""
     sources = _SOURCE_FETCHERS if enabled_sources is None else enabled_sources
@@ -972,4 +985,5 @@ def fetch_all(enabled_sources=None):
                 log.warning("FreeGame source=%s fetch failed: %s", source, e)
                 data[source] = None
     _copy_epic_kr_to_cheapshark(data)
+    _copy_epic_image_to_cheapshark(data)
     return data
