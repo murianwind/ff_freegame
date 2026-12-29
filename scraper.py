@@ -197,6 +197,15 @@ def _cheapshark_metacritic_lookup(title="", steam_appid=None):
         return (0, "")
 
 
+def _cs_image_url(d):
+    """CheapShark의 thumb는 Steam 연결 항목이면 231x87 작은 캡슐이라 알림 카드에서 잘려 보인다.
+    Steam 앱 번호가 있으면 같은 게임의 Steam 헤더 이미지(460x215)를 쓰고, 없으면 받은 이미지를 그대로 쓴다."""
+    app_id = str(d.get("steamAppID") or "").strip()
+    if app_id.isdigit() and int(app_id) > 0:
+        return f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{int(app_id)}/header.jpg"
+    return d.get("thumb", "") or ""
+
+
 def _cs_deal(d, override_platform=None):
     store_id = str(d.get("storeID", "1"))
     platform = override_platform or "cheapshark"
@@ -214,7 +223,7 @@ def _cs_deal(d, override_platform=None):
         "external_id": f"cs_{game_id}_{store_id}",
         "platform": platform,
         "title": title,
-        "image_url": d.get("thumb", ""),
+        "image_url": _cs_image_url(d),
         "store_url": f"https://www.cheapshark.com/redirect?dealID={deal_id}" if deal_id else "https://www.cheapshark.com",
         "original_price": orig,
         "current_price": curr,

@@ -67,7 +67,10 @@ class Discord_게임별_임베드(base.알림_환경):
         self.settings.values["notify_telegram_bot_token"] = ""
 
     def first_embed(self, **fields):
-        item = base.game("a", title="Free Game", platform="epic")
+        # 한 테스트에서 여러 번 불러도 서로 영향이 없도록 매번 새 게임으로 보낸다.
+        self.poster.posts.clear()
+        self.calls = getattr(self, "calls", 0) + 1
+        item = base.game("a" if self.calls == 1 else f"a{self.calls}", title="Free Game", platform="epic")
         item.update(fields)
         self.notify([item])
         return self.poster.posts[0][1]["embeds"][0]
@@ -97,10 +100,19 @@ class Discord_게임별_임베드(base.알림_환경):
         self.assertEqual(embed["image"], {"url": "https://img.example/a.png"})
         self.assertNotIn("thumbnail", embed)
 
-    def test_CheapShark_이미지는_작은_캡슐이라_큰_이미지로_늘리지_않고_썸네일로_붙인다(self):
-        embed = self.first_embed(platform="cheapshark", image_url="https://img.example/a.png")
-        self.assertEqual(embed["thumbnail"], {"url": "https://img.example/a.png"})
-        self.assertNotIn("image", embed)
+    def test_CheapShark_작은_캡슐_이미지는_큰_이미지로_늘리지_않고_썸네일로_붙인다(self):
+        for url in ("https://img.example/a.png",
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/897450/capsule_231x87.jpg"):
+            embed = self.first_embed(platform="cheapshark", image_url=url)
+            self.assertEqual(embed["thumbnail"], {"url": url})
+            self.assertNotIn("image", embed)
+
+    def test_CheapShark_항목도_Steam_헤더나_Epic_이미지처럼_큰_이미지면_큰_이미지로_붙인다(self):
+        for url in ("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/897450/header.jpg",
+                    "https://cdn1.epicgames.com/spt-assets/4a45/two-skateboards.jpg"):
+            embed = self.first_embed(platform="cheapshark", image_url=url)
+            self.assertEqual(embed["image"], {"url": url})
+            self.assertNotIn("thumbnail", embed)
 
     def test_http가_아닌_이미지_주소는_붙이지_않는다(self):
         embed = self.first_embed(image_url="javascript:alert(1)")
