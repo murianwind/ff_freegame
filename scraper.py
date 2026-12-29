@@ -14,6 +14,7 @@ import time
 
 import requests
 
+from .epic_match import is_cheapshark_epic_store, title_key
 from .timeutil import parse_iso
 
 log = logging.getLogger(__name__)
@@ -815,18 +816,12 @@ def kr_available(game):
     return None
 
 
-# CheapShark의 Epic Games Store 상점 번호.
-_CS_EPIC_STORE_ID = "25"
-
-
 def _copy_epic_kr_to_cheapshark(data):
     """CheapShark의 Epic 상점 항목은 같은 제목의 Epic 수집 결과가 한국 미출시면 똑같이 표시한다.
     Epic 수집이 실패했거나 제목이 같지 않으면 아무것도 하지 않는다(알림에서 빠지지 않는다)."""
-    blocked = {str(g.get("title") or "").strip().lower() for g in data.get("epic") or []
-               if g.get("kr_available") is False}
+    blocked = {title_key(g) for g in data.get("epic") or [] if g.get("kr_available") is False} - {""}
     for game in data.get("cheapshark") or []:
-        store_id = str(game.get("external_id") or "").rsplit("_", 1)[-1]
-        if store_id == _CS_EPIC_STORE_ID and str(game.get("title") or "").strip().lower() in blocked:
+        if is_cheapshark_epic_store(game) and title_key(game) in blocked:
             game["kr_available"] = False
 
 

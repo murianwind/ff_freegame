@@ -11,6 +11,7 @@ from plugin import PluginModuleBase
 from framework import F
 
 from .model import ModelFetchLog, ModelFreeGameItem, ModelSetting
+from . import epic_match
 from . import notifier
 from . import scraper
 from .setup import P
@@ -354,6 +355,31 @@ def _is_kr_unavailable(game):
     return scraper.kr_available(game) is False
 
 
+def _split_epic_duplicates(targets, peers):
+    """알릴 게임에서 같은 게임의 중복 알림을 따로 뺀다. peers는 이번 수집 항목과 저장된 행을 합친 비교 대상이다.
+
+    - CheapShark의 Epic 상점 항목은 같은 제목의 Epic 항목이 있으면 뺀다(Epic이 이미 알려졌거나 이번 수집이
+      실패해 저장된 행만 남은 경우도 포함). Epic 수집을 끄면 행이 지워져 비교 대상이 없으므로 그대로 알린다.
+    - Epic 항목은 같은 제목의 CheapShark Epic 상점 항목을 이미 실제로 보냈다면 뺀다(CheapShark가 먼저 올라온 경우).
+      "실제로 보냄"은 저장된 행의 sent(notify_sent가 비어 있지 않음)로만 본다. 중복이라 뺀 항목은 notified만
+      True라서, 그것으로 판단하면 Epic 발송이 실패한 뒤 재시작했을 때 두 알림이 모두 사라진다.
+    """
+    epic_titles = {epic_match.title_key(g) for g in peers if g.get("platform") == "epic"} - {""}
+    sent_cs_titles = {epic_match.title_key(g) for g in peers
+                      if g.get("platform") == "cheapshark" and epic_match.is_cheapshark_epic_store(g)
+                      and g.get("sent")} - {""}
+    kept, duplicates = [], []
+    for game in targets:
+        key = epic_match.title_key(game)
+        if game.get("platform") == "cheapshark" and epic_match.is_cheapshark_epic_store(game):
+            # 일부 채널에만 보낸 항목은 남은 채널에 보내야 하므로 뺀 것으로 처리하지 않는다(이미 보낸 채널은 건너뛴다).
+            duplicate = key in epic_titles and key not in sent_cs_titles
+        else:
+            duplicate = game.get("platform") == "epic" and key in sent_cs_titles
+        (duplicates if duplicate else kept).append(game)
+    return kept, duplicates
+
+
 class Logic(PluginModuleBase):
     db_default = {
         "main_auto_start": "False",
@@ -544,6 +570,14 @@ class Logic(PluginModuleBase):
         targets = [game for game in games or [] if game.get("is_new")]
         if _truthy(ModelSetting.get("notify_exclude_epic_kr_unavailable")):
             targets = [game for game in targets if not _is_kr_unavailable(game)]
+        # 같은 게임이 Epic과 CheapShark에 함께 있으면 한 번만 알리고, 빠진 항목은 알린 것으로 처리한다.
+        # 한국 미출시 제외를 먼저 해서, 제외된 게임이 알린 것으로 처리되지 않게 한다.
+        if any(game.get("platform") in ("epic", "cheapshark") for game in targets):
+            with F.app.app_context():
+                stored = ModelFreeGameItem.epic_store_peers()
+            targets, duplicates = _split_epic_duplicates(targets, list(games or []) + list(stored))
+            if duplicates:
+                ModelFreeGameItem.mark_notified(duplicates)
         if len(targets) == 0:
             return
         with _notify_lock:
