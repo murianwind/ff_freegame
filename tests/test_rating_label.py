@@ -55,7 +55,7 @@ class 평점_배지_형식(unittest.TestCase):
                 with self.subTest(platform=item["platform"], cls=cls):
                     self.assertIn(cls, html)
 
-    def test_Steam_배지는_글자가_굵은_MC_배지와_같은_위치에_나온다(self):
+    def test_MC_배지_다음에_Steam_배지가_나온다(self):
         html = render_card({"platform": "cheapshark", "title": "G", "rating": 75, "metacritic_score": 69})
         self.assertIn("MC 69", html)
         self.assertIn("Steam 75", html)
