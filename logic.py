@@ -354,6 +354,28 @@ def _is_kr_unavailable(game):
     return scraper.kr_available(game) is False
 
 
+def _title_key(game):
+    """제목 비교용 값. 대소문자, 공백, ™ ® 같은 기호와 구두점 차이를 없앤다."""
+    return "".join(ch for ch in str(game.get("title") or "").casefold() if ch.isalnum())
+
+
+def _is_cheapshark_epic_store(game):
+    return game.get("platform") == "cheapshark" and str(game.get("external_id") or "").rsplit("_", 1)[-1] == "25"
+
+
+def _split_epic_duplicates(targets, games):
+    """알릴 게임에서 Epic에 같은 제목이 있는 CheapShark의 Epic 상점 항목을 따로 뺀다.
+
+    Epic 쪽이 이미 알려졌더라도(이번 수집에 같은 제목이 있기만 하면) 중복으로 본다.
+    Epic 수집을 꺼서 Epic 항목이 없으면 비교 대상이 없어 그대로 알린다.
+    """
+    epic_titles = {_title_key(game) for game in games or [] if game.get("platform") == "epic"} - {""}
+    kept, duplicates = [], []
+    for game in targets:
+        (duplicates if _is_cheapshark_epic_store(game) and _title_key(game) in epic_titles else kept).append(game)
+    return kept, duplicates
+
+
 class Logic(PluginModuleBase):
     db_default = {
         "main_auto_start": "False",
@@ -542,6 +564,10 @@ class Logic(PluginModuleBase):
             return
         # 아직 알리지 않은 게임만 보낸다. 이미 알린 게임을 매 주기 다시 보내지 않는다.
         targets = [game for game in games or [] if game.get("is_new")]
+        # 같은 게임이 Epic과 CheapShark에 함께 있으면 Epic 쪽만 알리고, 빠진 항목은 알린 것으로 처리한다.
+        targets, duplicates = _split_epic_duplicates(targets, games)
+        if duplicates:
+            ModelFreeGameItem.mark_notified(duplicates)
         if _truthy(ModelSetting.get("notify_exclude_epic_kr_unavailable")):
             targets = [game for game in targets if not _is_kr_unavailable(game)]
         if len(targets) == 0:
