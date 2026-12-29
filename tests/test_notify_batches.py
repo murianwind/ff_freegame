@@ -135,11 +135,13 @@ class Discord_게임별_임베드(base.알림_환경):
     def test_긴_제목과_긴_소개_열_개도_임베드_합계가_6000자를_넘지_않는다(self):
         items = [base.game(f"g{i}", title="T" * 400, platform="epic") for i in range(10)]
         for item in items:
-            item.update(description="*" * 500, store_url="https://store.example/" + "p" * 100)
+            item.update(description="*" * 500, store_url="https://store.example/" + "p" * 200)
         self.notify(items)
         embeds = self.poster.posts[0][1]["embeds"]
         total = sum(len(e["title"]) + len(e.get("description", "")) for e in embeds)
         self.assertLessEqual(total, 6000)
+        # 소개를 넣으면 한도를 넘으므로 소개 없이 보낸다
+        self.assertTrue(all("\\*" not in e.get("description", "") for e in embeds))
 
     def test_게임_소개가_없으면_정보_줄만_쓴다(self):
         self.assertEqual(self.first_embed(description="")["description"], "Epic")

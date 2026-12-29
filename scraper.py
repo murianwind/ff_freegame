@@ -585,9 +585,14 @@ def _fetch_epic_intro(store_url):
         for page in data.get("pages") or []:
             if isinstance(page, dict) and page.get("type") == "productHome":
                 about = (page.get("data") or {}).get("about") or {}
-                return str(about.get("shortDescription") or "")
+                intro = str(about.get("shortDescription") or "")
+                if intro:
+                    return intro
+                break
+        # 응답 모양이 바뀌면 소개가 조용히 사라지므로 알 수 있게 남긴다. 수집 자체는 성공시킨다.
+        log.warning("Epic intro not found in store content slug=%s (알림은 소개 없이 갑니다)", match.group(1))
     except Exception as e:
-        log.debug("Epic intro lookup failed slug=%s: %s", match.group(1), e)
+        log.warning("Epic intro lookup failed slug=%s: %s (알림은 소개 없이 갑니다)", match.group(1), e)
     return ""
 
 

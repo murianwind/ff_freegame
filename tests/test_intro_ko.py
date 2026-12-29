@@ -52,6 +52,27 @@ class Epic_소개(unittest.TestCase):
         self.assertEqual(self.fetch({"pages": "oops"})["description"], "")
         self.assertEqual(self.fetch(["not", "a", "dict"])["description"], "")
 
+    def test_소개는_한국어_콘텐츠_API의_상품_주소로_요청한다(self):
+        urls = []
+
+        def get(url, **kwargs):
+            urls.append(url)
+            return epic_get(CONTENT)(url, **kwargs)
+
+        with mock.patch.object(scraper, "_get", get), mock.patch.object(scraper, "_fetch_epic_kr_catalog", return_value=None):
+            scraper.fetch_epic_free()
+        self.assertEqual(urls[-1], "https://store-content-ipv4.ak.epicgames.com/api/ko/content/products/alien-isolation")
+
+    def test_소개_페이지나_필드가_없으면_경고를_남기고_수집은_성공한다(self):
+        for content in ({"pages": []}, {"pages": [{"type": "productHome", "data": {"about": {}}}]}):
+            with self.assertLogs(scraper.log, level="WARNING") as logs:
+                self.assertEqual(self.fetch(content)["description"], "")
+            self.assertIn("alien-isolation", "\n".join(logs.output))
+
+    def test_조회가_실패하면_경고를_남긴다(self):
+        with self.assertLogs(scraper.log, level="WARNING"):
+            self.fetch(ConnectionError("down"))
+
     def test_무료_목록의_description은_제목뿐이라_쓰지_않는다(self):
         self.assertEqual(self.fetch({})["description"], "")
 
