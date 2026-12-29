@@ -197,12 +197,34 @@ def _cheapshark_metacritic_lookup(title="", steam_appid=None):
         return (0, "")
 
 
+_IMAGE_EXISTS_CACHE = {}
+
+
+def _image_exists(url):
+    """이미지 주소가 있는지: 200이면 True, 404면 False, 요청 실패나 그 밖의 응답이면 None(판단 불가).
+    무료로 확인된 항목에만 부르므로 요청이 적고, 결과는 메모리에 기억해 같은 주소를 다시 묻지 않는다."""
+    if url in _IMAGE_EXISTS_CACHE:
+        return _IMAGE_EXISTS_CACHE[url]
+    try:
+        status = requests.head(url, timeout=_TIMEOUT, headers=_HEADERS, allow_redirects=True).status_code
+    except Exception as e:
+        log.debug("Image existence check failed url=%s: %s", url, e)
+        return None
+    if status not in (200, 404):
+        return None
+    _IMAGE_EXISTS_CACHE[url] = status == 200
+    return status == 200
+
+
 def _cs_image_url(d):
     """CheapShark의 thumb는 Steam 연결 항목이면 231x87 작은 캡슐이라 알림 카드에서 잘려 보인다.
     Steam 앱 번호가 있으면 같은 게임의 Steam 헤더 이미지(460x215)를 쓰고, 없으면 받은 이미지를 그대로 쓴다."""
     app_id = str(d.get("steamAppID") or "").strip()
     if app_id.isdigit() and int(app_id) > 0:
-        return f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{int(app_id)}/header.jpg"
+        header = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{int(app_id)}/header.jpg"
+        # 일부 게임(실제 응답 45개 중 2개)은 헤더 파일이 없어 404이므로, 있을 때만 바꾼다.
+        if _image_exists(header):
+            return header
     return d.get("thumb", "") or ""
 
 
