@@ -52,27 +52,6 @@ class Steam_한국_판매_여부(unittest.TestCase):
         self.assertEqual((calls[0]["appids"], calls[0]["cc"]), (7, "kr"))
 
 
-class 수집_때는_조회하지_않는다(unittest.TestCase):
-    def test_Steam과_GOG_수집은_한국_조회를_하지_않아_옵션이_꺼져_있어도_요청이_늘지_않는다(self):
-        detail = {"name": "Free G", "type": "game", "is_free": False,
-                  "price_overview": {"initial": 1999, "final": 0, "discount_percent": 100}}
-        product = {"id": "42", "title": "Some Game", "slug": "some_game", "productType": "game",
-                   "price": {"finalMoney": {"amount": "0.00"}, "baseMoney": {"amount": "9.99"}}}
-        with mock.patch.object(scraper, "_steam_kr_available") as steam_kr, \
-                mock.patch.object(scraper, "_gog_kr_available") as gog_kr, \
-                mock.patch.object(scraper, "_fetch_steam_search_appids", return_value=[7]), \
-                mock.patch.object(scraper, "_fetch_steam_featured_appids", return_value=[]), \
-                mock.patch.object(scraper, "_steam_appdetails", return_value=detail), \
-                mock.patch.object(scraper, "_cheapshark_metacritic_lookup", return_value=(0, "")), \
-                mock.patch.object(scraper, "_get", return_value=types.SimpleNamespace(json=lambda: {"products": [product]})):
-            steam = scraper.fetch_steam_free()[0]
-            gog = scraper.fetch_gog_free()[0]
-        steam_kr.assert_not_called()
-        gog_kr.assert_not_called()
-        self.assertNotIn("kr_available", steam)
-        self.assertNotIn("kr_available", gog)
-
-
 class 알림_때_한국_판매_여부(unittest.TestCase):
     def setUp(self):
         scraper._KR_LAST_KNOWN.clear()
@@ -167,11 +146,11 @@ class CheapShark_Epic_상점_항목(unittest.TestCase):
                 mock.patch.object(scraper, "_enrich_metacritic", side_effect=lambda items: items):
             return scraper.fetch_all()["cheapshark"]
 
-    def test_Epic이_한국_미출시로_판정한_제목은_Epic_상점_항목에도_같이_표시한다(self):
+    def test_Epic이_판정한_제목은_받을_수_있든_없든_Epic_상점_항목에도_같이_표시한다(self):
         epic = [{"external_id": "e1", "title": "Foo Game", "kr_available": False},
                 {"external_id": "e2", "title": "Bar", "kr_available": True}]
         items = self.collect(epic, [cs("cs_1_25", "foo game"), cs("cs_2_25", "Bar"), cs("cs_3_25", "Other")])
-        self.assertEqual([i.get("kr_available") for i in items], [False, None, None])
+        self.assertEqual([i.get("kr_available") for i in items], [False, True, None])
 
     def test_Epic_상점이_아닌_항목은_제목이_같아도_건드리지_않는다(self):
         epic = [{"external_id": "e1", "title": "Foo Game", "kr_available": False}]
@@ -238,6 +217,16 @@ class 알림에서_한국_미출시_게임_제외(base.알림_환경):
         self.assertEqual(lookups, ["s2", "ok2"])
         self.assertEqual(self.titles(), ["🆕 Fine"])
 
+    def test_Steam_기준으로만_추정한_CheapShark_항목은_배지에만_쓰고_알림에서는_빼지_않는다(self):
+        self.settings.values["notify_exclude_epic_kr_unavailable"] = "True"
+        indicative = base.game("cs_1_2", title="Via Steam", platform="cheapshark")
+        indicative.update(kr_available=False, kr_indicative=True)
+        epic_store = base.game("cs_2_25", title="Epic Store Item", platform="cheapshark")
+        epic_store.update(kr_available=False)
+        with mock.patch.object(base.logic.scraper, "kr_available", scraper.kr_available, create=True):
+            self.notify([indicative, epic_store])
+        self.assertEqual(self.titles(), ["🆕 Via Steam"])
+
     def test_Epic_전용_함수는_남아_있지_않다(self):
         self.assertFalse(hasattr(logic, "_is_epic_kr_unavailable"))
 
@@ -256,6 +245,9 @@ class 설정_화면_문구(unittest.TestCase):
         self.assertIn("목록에는 그대로 표시되며 알림만 제외됩니다.", line)
         # Epic 수집을 꺼 두면 CheapShark의 Epic 상점 항목은 판정할 수 없다는 조건을 알린다
         self.assertIn("Epic 수집을 켜 둔 경우", line)
+        # Steam·GOG는 이제 수집 때 확인한다
+        self.assertNotIn("알림을 보내기 직전에 조회", line)
+        self.assertIn("수집 때", line)
 
 
 if __name__ == "__main__":
