@@ -189,6 +189,7 @@ def _post_messages(label, post, messages):
     return sent, failed
 
 
+DISCORD_INTRO_LIMIT = 200
 DISCORD_EMBED_TITLE_LIMIT = 256
 
 
@@ -207,6 +208,14 @@ def _free_end_text(game):
     return f"<t:{int(free_end.timestamp())}:f>까지"
 
 
+def _discord_intro(game):
+    """스토어가 주는 짧은 게임 소개. 줄바꿈과 겹친 공백을 정리하고 길면 자른다. 없으면 빈 문자열."""
+    text = " ".join(html.unescape(str(game.get("description") or "")).split())
+    if len(text) > DISCORD_INTRO_LIMIT:
+        text = text[:DISCORD_INTRO_LIMIT - 1].rstrip() + "…"
+    return text
+
+
 def _discord_embed(game, used_urls):
     """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다.
 
@@ -223,6 +232,9 @@ def _discord_embed(game, used_urls):
         _free_end_text(game),
     ]
     embed = {"title": title, "description": " · ".join(part for part in details if part)}
+    intro = _discord_intro(game)
+    if intro:
+        embed["description"] = f"{embed['description']}\n{intro}"
     url = _http_url(game.get("store_url"))
     if url and url not in used_urls:
         used_urls.add(url)
@@ -231,7 +243,8 @@ def _discord_embed(game, used_urls):
         # 제목 링크는 카드 합침을 피하려고 걸지 않고, 눌러 볼 곳은 설명에 남긴다.
         embed["description"] = f"{embed['description']}\n[스토어 열기]({url})"
     if _http_url(game.get("image_url")):
-        embed["thumbnail"] = {"url": game["image_url"]}
+        # CheapShark의 이미지는 작은 캡슐 크기라 큰 이미지로 늘리면 흐려지므로 썸네일로만 쓴다.
+        embed["thumbnail" if game.get("platform") == "cheapshark" else "image"] = {"url": game["image_url"]}
     return embed
 
 

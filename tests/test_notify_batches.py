@@ -92,12 +92,36 @@ class Discord_게임별_임베드(base.알림_환경):
         embed = self.first_embed(free_end=datetime(2026, 12, 31, 16, 0, 0))
         self.assertIn("<t:1798732800:f>", embed["description"])
 
-    def test_이미지가_있으면_썸네일로_붙인다(self):
-        self.assertEqual(self.first_embed(image_url="https://img.example/a.png")["thumbnail"],
-                         {"url": "https://img.example/a.png"})
+    def test_이미지가_있으면_큰_이미지로_붙인다(self):
+        embed = self.first_embed(image_url="https://img.example/a.png")
+        self.assertEqual(embed["image"], {"url": "https://img.example/a.png"})
+        self.assertNotIn("thumbnail", embed)
+
+    def test_CheapShark_이미지는_작은_캡슐이라_큰_이미지로_늘리지_않고_썸네일로_붙인다(self):
+        embed = self.first_embed(platform="cheapshark", image_url="https://img.example/a.png")
+        self.assertEqual(embed["thumbnail"], {"url": "https://img.example/a.png"})
+        self.assertNotIn("image", embed)
 
     def test_http가_아닌_이미지_주소는_붙이지_않는다(self):
-        self.assertNotIn("thumbnail", self.first_embed(image_url="javascript:alert(1)"))
+        embed = self.first_embed(image_url="javascript:alert(1)")
+        self.assertNotIn("thumbnail", embed)
+        self.assertNotIn("image", embed)
+
+    def test_게임_소개가_있으면_정보_줄_아래에_짧게_붙인다(self):
+        embed = self.first_embed(metacritic_score=81, description="공포의  진정한\n의미를 체험하세요.")
+        self.assertEqual(embed["description"], "Epic · MC 81\n공포의 진정한 의미를 체험하세요.")
+
+    def test_게임_소개가_길면_잘라서_말줄임표를_붙인다(self):
+        embed = self.first_embed(description="가" * 500)
+        intro = embed["description"].split("\n", 1)[1]
+        self.assertEqual((len(intro), intro[-1]), (logic.DISCORD_INTRO_LIMIT, "…"))
+
+    def test_Steam_소개에_섞인_HTML_문자는_풀어서_쓴다(self):
+        embed = self.first_embed(description="Fight &amp; survive &quot;now&quot;")
+        self.assertEqual(embed["description"], 'Epic\nFight & survive "now"')
+
+    def test_게임_소개가_없으면_정보_줄만_쓴다(self):
+        self.assertEqual(self.first_embed(description="")["description"], "Epic")
 
     def test_본문에는_게임_주소를_쓰지_않아_자동_미리보기가_따로_생기지_않는다(self):
         self.notify(games(3))
