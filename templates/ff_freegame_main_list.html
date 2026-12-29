@@ -179,21 +179,32 @@
     color: #8e96c4;
     font-size: 12px;
   }
-  .ffg-mc {
+  /* MC, Steam, GOG 점수는 같은 모양의 배지로 보이고 출처마다 색만 다르다. 글자 길이에 맞춰 늘어난다. */
+  .ffg-score {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     padding: 3px 7px;
     border-radius: 8px;
-    background: rgba(250, 204, 21, .14);
-    border: 1px solid rgba(250, 204, 21, .32);
-    color: #fde68a;
+    border: 1px solid transparent;
     font-weight: 800;
     line-height: 1;
+    white-space: nowrap;
   }
-  .ffg-steam-rating {
-    color: #8e96c4;
-    line-height: 1;
+  .ffg-score-mc {
+    background: rgba(250, 204, 21, .14);
+    border-color: rgba(250, 204, 21, .32);
+    color: #fde68a;
+  }
+  .ffg-score-steam {
+    background: rgba(102, 192, 244, .14);
+    border-color: rgba(102, 192, 244, .32);
+    color: #8fd3ff;
+  }
+  .ffg-score-gog {
+    background: rgba(192, 132, 252, .14);
+    border-color: rgba(192, 132, 252, .32);
+    color: #d8b4fe;
   }
   .ffg-notify-failed {
     margin-top: 10px;
@@ -299,10 +310,11 @@ function gameCard(item) {
   const genres = Array.isArray(item.genres) ? item.genres.slice(0, 2) : [];
   const genreHtml = genres.map((genre) => `<span class="ffg-genre">${escapeHtml(genre)}</span>`).join("");
   const ratingText = ratingLabel(item.platform, Number(item.rating || 0));
-  const ratingHtml = ratingText ? `<span class="ffg-steam-rating">${ratingText}</span>` : "";
+  const ratingClass = item.platform === "gog" ? "ffg-score-gog" : "ffg-score-steam";
+  const ratingHtml = ratingText ? `<span class="ffg-score ${ratingClass}">${ratingText}</span>` : "";
   const mcScore = Number(item.metacritic_score || 0);
   const mcHtml = mcScore > 0
-    ? `<span class="ffg-mc" title="Metacritic score">MC ${Math.round(mcScore)}</span>`
+    ? `<span class="ffg-score ffg-score-mc" title="Metacritic score">MC ${Math.round(mcScore)}</span>`
     : "";
   const failed = Array.isArray(item.notify_failed) ? item.notify_failed : [];
   const failedHtml = failed.length > 0
