@@ -2,6 +2,7 @@
 세로 이미지는 목록 카드에서 잘리지 않는다."""
 import os
 import unittest
+from unittest import mock
 
 from _stubs import PLUGIN_DIR, load_scraper
 
@@ -47,6 +48,20 @@ class Epic_이미지를_CheapShark_Epic_상점_항목에_쓴다(unittest.TestCas
         data = {"epic": [epic(image="")], "cheapshark": [cs()]}
         scraper._copy_epic_image_to_cheapshark(data)
         self.assertEqual(data["cheapshark"][0]["image_url"], STEAM)
+
+
+class 수집_전체_흐름(unittest.TestCase):
+    def collect(self, epic_items, cs_items):
+        with mock.patch.object(scraper, "_SOURCE_FETCHERS", {
+                "epic": {"epic": "fetch_epic_free"}, "cheapshark": {"cheapshark": "fetch_cheapshark_deals"}}), \
+                mock.patch.object(scraper, "fetch_epic_free", return_value=epic_items), \
+                mock.patch.object(scraper, "fetch_cheapshark_deals", return_value=cs_items), \
+                mock.patch.object(scraper, "_enrich_metacritic", side_effect=lambda items: items):
+            return scraper.fetch_all()
+
+    def test_fetch_all을_거쳐도_Epic_상점_항목이_Epic_이미지를_쓴다(self):
+        data = self.collect([epic()], [cs()])
+        self.assertEqual(data["cheapshark"][0]["image_url"], WIDE)
 
 
 class 세로_이미지는_잘리지_않는다(unittest.TestCase):
