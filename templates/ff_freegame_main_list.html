@@ -83,6 +83,18 @@
     background: #16a34a;
     color: #fff;
   }
+  .ffg-ko {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: #0ea5e9;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1.2;
+    vertical-align: 1px;
+  }
   .ffg-badge-new {
     top: auto;
     left: 10px;
@@ -296,6 +308,10 @@ function gameCard(item) {
   const failedHtml = failed.length > 0
     ? `<div class="ffg-notify-failed" title="재시도까지 실패해 이 채널로는 알림을 보내지 못했습니다">알림 실패: ${escapeHtml(failed.join(", "))}</div>`
     : "";
+  // 한국에서 받을 수 있다고 확인된 게임에만 붙인다. 확인하지 못한(null) 게임과 받을 수 없는 게임에는 붙이지 않는다.
+  const koHtml = item.kr_available === true
+    ? `<span class="ffg-ko" title="한국에서 받을 수 있는 게임">KO</span>`
+    : "";
   const newHtml = item.is_new
     ? `<span class="ffg-badge ffg-badge-new">NEW</span>`
     : "";
@@ -309,7 +325,7 @@ function gameCard(item) {
         ${newHtml}
       </div>
       <div class="ffg-body">
-        <div class="ffg-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+        <div class="ffg-title" title="${escapeHtml(item.title)}">${koHtml}${escapeHtml(item.title)}</div>
         <div class="ffg-price">무료</div>
         <div class="ffg-genres">${genreHtml}</div>
         <div class="ffg-meta">
