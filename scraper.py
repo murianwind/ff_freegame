@@ -309,6 +309,18 @@ _STEAM_FEATURED_URL = "https://store.steampowered.com/api/featuredcategories"
 _STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 
 
+def _steam_intro(appid, detail):
+    """한국어 한 줄 소개. 한국어 조회가 실패하거나 비어 있으면 이미 받은 영어 소개를 쓴다."""
+    try:
+        data = _get(_STEAM_APPDETAILS_URL, params={"appids": appid, "cc": "us", "l": "koreana"}).json()
+        text = str(((data.get(str(appid)) or {}).get("data") or {}).get("short_description") or "")
+        if text:
+            return text
+    except Exception as e:
+        log.debug("Steam Korean intro lookup failed appid=%s: %s", appid, e)
+    return str(detail.get("short_description") or "")
+
+
 def _steam_appdetails(appid: int):
     """상세 정보. Steam이 success=false로 답하면 None, 요청이 실패하면 예외를 그대로 올린다."""
     data = _get(_STEAM_APPDETAILS_URL, params={"appids": appid, "cc": "us", "l": "en"}).json()
@@ -360,6 +372,7 @@ def _steam_game_dict(appid: int, detail: dict):
         "platform":       "steam",
         "title":          detail.get("name", ""),
         "image_url":      detail.get("header_image", ""),
+        "description":    _steam_intro(appid, detail),
         "store_url":      f"https://store.steampowered.com/app/{appid}/",
         "original_price": original,
         "current_price":  current,
@@ -558,6 +571,31 @@ def _epic_store_url(el):
     return "https://store.epicgames.com/ko/free-games"
 
 
+_EPIC_CONTENT_URL = "https://store-content-ipv4.ak.epicgames.com/api/ko/content/products/{slug}"
+
+
+def _fetch_epic_intro(store_url):
+    """스토어 페이지의 한국어 한 줄 소개. 무료 목록의 description은 제목뿐이라 쓰지 않는다.
+    상품 주소가 없거나 조회에 실패하면 빈 문자열이다(알림은 소개 없이 간다)."""
+    match = re.search(r"/p/([^/?#]+)", str(store_url or ""))
+    if not match:
+        return ""
+    try:
+        data = _get(_EPIC_CONTENT_URL.format(slug=match.group(1))).json()
+        for page in data.get("pages") or []:
+            if isinstance(page, dict) and page.get("type") == "productHome":
+                about = (page.get("data") or {}).get("about") or {}
+                intro = str(about.get("shortDescription") or "")
+                if intro:
+                    return intro
+                break
+        # 응답 모양이 바뀌면 소개가 조용히 사라지므로 알 수 있게 남긴다. 수집 자체는 성공시킨다.
+        log.warning("Epic intro not found in store content slug=%s (알림은 소개 없이 갑니다)", match.group(1))
+    except Exception as e:
+        log.warning("Epic intro lookup failed slug=%s: %s (알림은 소개 없이 갑니다)", match.group(1), e)
+    return ""
+
+
 def fetch_epic_free():
     """지금 무료 프로모션이 진행 중인 게임만 돌려준다(예정 게임은 수집하지 않는다)."""
     try:
@@ -602,6 +640,7 @@ def fetch_epic_free():
             "platform": "epic",
             "title": title,
             "image_url": image_url,
+            "description": "",
             "store_url": _epic_store_url(el),
             "original_price": original,
             "current_price": 0.0,
@@ -612,6 +651,8 @@ def fetch_epic_free():
             "rating": 0.0,
             "rating_count": 0,
         })
+    for game in results:
+        game["description"] = _fetch_epic_intro(game["store_url"])
     kr_catalog = _fetch_epic_kr_catalog()
     for game in results:
         if kr_catalog is None:
