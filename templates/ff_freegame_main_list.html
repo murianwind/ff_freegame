@@ -53,6 +53,11 @@
     object-fit: cover;
     display: block;
   }
+  /* 세로형 이미지(예: Epic 상점 1200x1600)는 잘라 채우지 않고 전체를 보여 준다 */
+  .ffg-thumb-tall {
+    object-fit: contain;
+    background: #0f1226;
+  }
   .ffg-thumb-fallback {
     width: 100%;
     height: 100%;
@@ -305,7 +310,7 @@ function ratingLabel(platform, rating) {
 
 function gameCard(item) {
   const imageHtml = item.image_url
-    ? `<img class="ffg-thumb" src="${escapeHtml(item.image_url)}" alt="" loading="lazy">`
+    ? `<img class="ffg-thumb" src="${escapeHtml(item.image_url)}" alt="" loading="lazy" onload="if (this.naturalHeight > this.naturalWidth) this.classList.add('ffg-thumb-tall')">`
     : `<div class="ffg-thumb-fallback"><i class="fa fa-gamepad"></i></div>`;
   const genres = Array.isArray(item.genres) ? item.genres.slice(0, 2) : [];
   const genreHtml = genres.map((genre) => `<span class="ffg-genre">${escapeHtml(genre)}</span>`).join("");
