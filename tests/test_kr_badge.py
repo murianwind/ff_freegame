@@ -249,5 +249,40 @@ class CheapShark_표시(unittest.TestCase):
         self.assertEqual([g.get("kr_available", "없음") for g in data["cheapshark"]], [True, False, "없음", "없음"])
 
 
+class 수집_때_확인한_값도_기억한다(unittest.TestCase):
+    def setUp(self):
+        scraper._KR_LAST_KNOWN.clear()
+
+    def test_수집_때_받을_수_없다고_확인한_뒤_조회가_모두_실패해도_계속_받을_수_없다고_본다(self):
+        steam = {"platform": "steam", "external_id": "steam_7", "kr_available": False}
+        self.assertIs(scraper.kr_available(steam), False)
+        # 다음 수집과 알림 직전 조회가 모두 실패해 값이 없다
+        retry = {"platform": "steam", "external_id": "steam_7"}
+        with mock.patch.object(scraper, "_steam_kr_available", return_value=None):
+            self.assertIs(scraper.kr_available(retry), False)
+
+    def test_Epic_항목도_수집_때_확인한_값을_기억한다(self):
+        self.assertIs(scraper.kr_available({"platform": "epic", "external_id": "e1", "kr_available": False}), False)
+        self.assertIs(scraper.kr_available({"platform": "epic", "external_id": "e1"}), False)
+
+    def test_CheapShark_Steam_연결_항목은_앱_번호로_다시_조회하고_실패하면_기억한_값을_쓴다(self):
+        game = {"platform": "cheapshark", "external_id": "cs_1_2", "steam_app_id": 7}
+        with mock.patch.object(scraper, "_steam_kr_available", return_value=False) as check:
+            self.assertIs(scraper.kr_available(game), False)
+        check.assert_called_once_with(7)
+        with mock.patch.object(scraper, "_steam_kr_available", return_value=None):
+            self.assertIs(scraper.kr_available(dict(game)), False)
+
+    def test_모르는_게임은_계속_모른다(self):
+        self.assertIsNone(scraper.kr_available({"platform": "indiegala", "external_id": "ig_1"}))
+
+    def test_Steam_연결_CheapShark_항목에는_알림_제외에_쓰지_않는_표시를_남긴다(self):
+        d = deal("2", "897450")
+        game = {"external_id": "cs_1_2", "platform": "cheapshark", "title": "Game"}
+        with mock.patch.object(scraper, "_steam_kr_available", return_value=False):
+            scraper._mark_cs_steam_kr(game, d)
+        self.assertEqual((game["kr_available"], game["steam_app_id"], game["kr_indicative"]), (False, 897450, True))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

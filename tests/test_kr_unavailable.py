@@ -217,6 +217,16 @@ class 알림에서_한국_미출시_게임_제외(base.알림_환경):
         self.assertEqual(lookups, ["s2", "ok2"])
         self.assertEqual(self.titles(), ["🆕 Fine"])
 
+    def test_Steam_기준으로만_추정한_CheapShark_항목은_배지에만_쓰고_알림에서는_빼지_않는다(self):
+        self.settings.values["notify_exclude_epic_kr_unavailable"] = "True"
+        indicative = base.game("cs_1_2", title="Via Steam", platform="cheapshark")
+        indicative.update(kr_available=False, kr_indicative=True)
+        epic_store = base.game("cs_2_25", title="Epic Store Item", platform="cheapshark")
+        epic_store.update(kr_available=False)
+        with mock.patch.object(base.logic.scraper, "kr_available", scraper.kr_available, create=True):
+            self.notify([indicative, epic_store])
+        self.assertEqual(self.titles(), ["🆕 Via Steam"])
+
     def test_Epic_전용_함수는_남아_있지_않다(self):
         self.assertFalse(hasattr(logic, "_is_epic_kr_unavailable"))
 
@@ -235,6 +245,9 @@ class 설정_화면_문구(unittest.TestCase):
         self.assertIn("목록에는 그대로 표시되며 알림만 제외됩니다.", line)
         # Epic 수집을 꺼 두면 CheapShark의 Epic 상점 항목은 판정할 수 없다는 조건을 알린다
         self.assertIn("Epic 수집을 켜 둔 경우", line)
+        # Steam·GOG는 이제 수집 때 확인한다
+        self.assertNotIn("알림을 보내기 직전에 조회", line)
+        self.assertIn("수집 때", line)
 
 
 if __name__ == "__main__":

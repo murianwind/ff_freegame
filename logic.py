@@ -391,8 +391,9 @@ def _give_up_send(channel, games):
 
 
 def _is_kr_unavailable(game):
-    """한국에서 받을 수 없다고 확인한 게임. 확인하지 못한 게임은 알림 대상이다."""
-    return scraper.kr_available(game) is False
+    """한국에서 받을 수 없다고 확인한 게임. 확인하지 못한 게임은 알림 대상이다.
+    Steam 기준으로 추정한 CheapShark 항목(kr_indicative)은 다른 상점의 키 판매 지역과 다를 수 있어 알림에서 빼지 않는다."""
+    return not game.get("kr_indicative") and scraper.kr_available(game) is False
 
 
 def _split_epic_duplicates(targets, peers):

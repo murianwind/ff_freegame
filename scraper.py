@@ -305,6 +305,10 @@ def _mark_cs_steam_kr(game, d):
     app_id = str(d.get("steamAppID") or "").strip()
     if not app_id.isdigit() or int(app_id) <= 0 or is_cheapshark_epic_store(game):
         return
+    # 다른 상점의 키는 Steam 판매 여부와 판매 지역이 다를 수 있다. 그래서 목록의 KO 배지에만 쓰고
+    # 알림 제외에는 쓰지 않도록 kr_indicative로 표시한다. 앱 번호는 조회가 실패했을 때 다시 조회하는 데 쓴다.
+    game["steam_app_id"] = int(app_id)
+    game["kr_indicative"] = True
     kr = _steam_kr_available(int(app_id))
     if kr is not None:
         game["kr_available"] = kr
@@ -587,16 +591,16 @@ def _fetch_epic_kr_catalog():
     US 목록에는 있지만 KR 목록에 없는 게임 = "대한민국에서의 출시 절차를 확인 또는
     준비 중입니다" 상태로 판별할 수 있다. 상점 HTML을 긁는 방식(봇 차단 403으로
     사실상 항상 실패)을 대체한다. 조회 실패 시 None을 반환하며, 이 경우 호출부는
-    전부 "이용 가능"으로 간주한다(오탐 제외 방지).
+    판단하지 않는다(KO를 붙이지도, 알림에서 빼지도 않는다. 오탐 제외 방지).
     """
     try:
         data = _get(_EPIC_GQL_URL, params={"locale": "en", "country": "KR", "allowCountries": "KR"}).json()
     except Exception as e:
-        log.warning("Epic KR catalog fetch failed(전체 '이용가능' 처리): %s", e)
+        log.warning("Epic KR catalog fetch failed(한국 판매 여부 판단 생략): %s", e)
         return None
     elements = _epic_elements(data)
     if elements is None:
-        log.warning("Epic KR catalog: unrecognized response(전체 '이용가능' 처리)")
+        log.warning("Epic KR catalog: unrecognized response(한국 판매 여부 판단 생략)")
         return None
     ids = {str(el.get("id") or "") for el in elements if el.get("id")}
     titles = {str(el.get("title") or "").strip().lower() for el in elements if el.get("title")}
@@ -925,19 +929,23 @@ def _remember_kr(key, value):
 def kr_available(game):
     """한국에서 받을 수 있는지: True, 없는 게임이면 False, 판단할 수 없으면 None.
 
-    수집 때 이미 표시된 값(Epic, CheapShark의 Epic 상점 항목)이 있으면 그대로 쓰고, 없으면 Steam과 GOG는
-    알림을 보내기 직전에 한국 기준으로 조회한다. 알릴 게임만 조회하므로 수집 요청은 늘지 않는다.
+    수집 때 확인해 둔 값이 있으면 그대로 쓰고, 없으면(수집 때 조회가 실패한 경우) Steam, GOG,
+    Steam 연결 CheapShark 항목은 알림 직전에 한 번 더 조회한다. 어느 경로의 값이든 마지막 확인값으로 기억해,
+    조회가 실패해도 이미 받을 수 없다고 확인한 게임의 알림이 나가지 않게 한다.
     """
-    if game.get("kr_available") is not None:
-        return game["kr_available"]
     platform = str(game.get("platform") or "")
     external_id = str(game.get("external_id") or "")
+    key = (platform, external_id)
+    if game.get("kr_available") is not None:
+        return _remember_kr(key, bool(game["kr_available"]))
     prefix, _, raw_id = external_id.partition("_")
     if platform == "steam" and prefix == "steam" and raw_id.isdigit():
-        return _remember_kr((platform, external_id), _steam_kr_available(int(raw_id)))
+        return _remember_kr(key, _steam_kr_available(int(raw_id)))
     if platform == "gog" and prefix == "gog" and raw_id:
-        return _remember_kr((platform, external_id), _gog_kr_available(raw_id, game.get("title") or ""))
-    return None
+        return _remember_kr(key, _gog_kr_available(raw_id, game.get("title") or ""))
+    if game.get("steam_app_id"):
+        return _remember_kr(key, _steam_kr_available(int(game["steam_app_id"])))
+    return _remember_kr(key, None)
 
 
 def _copy_epic_kr_to_cheapshark(data):
