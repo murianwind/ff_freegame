@@ -226,6 +226,15 @@ def _discord_intro(game):
     return text
 
 
+def _is_wide_image(game):
+    """큰 이미지로 보여 줘도 되는지. CheapShark의 이미지는 출처에 따라 작은 캡슐일 수 있어,
+    Steam 헤더나 Epic 이미지로 알려진 것만 큰 이미지로 쓰고 나머지는 썸네일로 쓴다."""
+    if game.get("platform") != "cheapshark":
+        return True
+    url = str(game.get("image_url") or "")
+    return "/header." in url or "epicgames.com/" in url
+
+
 def _discord_embed(game, used_urls, with_intro=True):
     """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다.
 
@@ -253,8 +262,7 @@ def _discord_embed(game, used_urls, with_intro=True):
         # 제목 링크는 카드 합침을 피하려고 걸지 않고, 눌러 볼 곳은 설명에 남긴다.
         embed["description"] = f"{embed['description']}\n[스토어 열기]({url})"
     if _http_url(game.get("image_url")):
-        # CheapShark의 이미지는 작은 캡슐 크기라 큰 이미지로 늘리면 흐려지므로 썸네일로만 쓴다.
-        embed["thumbnail" if game.get("platform") == "cheapshark" else "image"] = {"url": game["image_url"]}
+        embed["image" if _is_wide_image(game) else "thumbnail"] = {"url": game["image_url"]}
     return embed
 
 
