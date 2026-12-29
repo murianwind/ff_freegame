@@ -306,8 +306,7 @@ def _mark_cs_steam_kr(game, d):
     if not app_id.isdigit() or int(app_id) <= 0 or is_cheapshark_epic_store(game):
         return
     # 다른 상점의 키는 Steam 판매 여부와 판매 지역이 다를 수 있다. 그래서 목록의 KO 배지에만 쓰고
-    # 알림 제외에는 쓰지 않도록 kr_indicative로 표시한다. 앱 번호는 조회가 실패했을 때 다시 조회하는 데 쓴다.
-    game["steam_app_id"] = int(app_id)
+    # 알림 제외에는 쓰지 않도록 kr_indicative로 표시한다.
     game["kr_indicative"] = True
     kr = _steam_kr_available(int(app_id))
     if kr is not None:
@@ -929,8 +928,8 @@ def _remember_kr(key, value):
 def kr_available(game):
     """한국에서 받을 수 있는지: True, 없는 게임이면 False, 판단할 수 없으면 None.
 
-    수집 때 확인해 둔 값이 있으면 그대로 쓰고, 없으면(수집 때 조회가 실패한 경우) Steam, GOG,
-    Steam 연결 CheapShark 항목은 알림 직전에 한 번 더 조회한다. 어느 경로의 값이든 마지막 확인값으로 기억해,
+    수집 때 확인해 둔 값이 있으면 그대로 쓰고, 없으면(수집 때 조회가 실패한 경우) Steam과 GOG는
+    알림 직전에 한 번 더 조회한다. 어느 경로의 값이든 마지막 확인값으로 기억해,
     조회가 실패해도 이미 받을 수 없다고 확인한 게임의 알림이 나가지 않게 한다.
     """
     platform = str(game.get("platform") or "")
@@ -943,8 +942,6 @@ def kr_available(game):
         return _remember_kr(key, _steam_kr_available(int(raw_id)))
     if platform == "gog" and prefix == "gog" and raw_id:
         return _remember_kr(key, _gog_kr_available(raw_id, game.get("title") or ""))
-    if game.get("steam_app_id"):
-        return _remember_kr(key, _steam_kr_available(int(game["steam_app_id"])))
     return _remember_kr(key, None)
 
 

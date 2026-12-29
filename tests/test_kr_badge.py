@@ -265,14 +265,6 @@ class 수집_때_확인한_값도_기억한다(unittest.TestCase):
         self.assertIs(scraper.kr_available({"platform": "epic", "external_id": "e1", "kr_available": False}), False)
         self.assertIs(scraper.kr_available({"platform": "epic", "external_id": "e1"}), False)
 
-    def test_CheapShark_Steam_연결_항목은_앱_번호로_다시_조회하고_실패하면_기억한_값을_쓴다(self):
-        game = {"platform": "cheapshark", "external_id": "cs_1_2", "steam_app_id": 7}
-        with mock.patch.object(scraper, "_steam_kr_available", return_value=False) as check:
-            self.assertIs(scraper.kr_available(game), False)
-        check.assert_called_once_with(7)
-        with mock.patch.object(scraper, "_steam_kr_available", return_value=None):
-            self.assertIs(scraper.kr_available(dict(game)), False)
-
     def test_모르는_게임은_계속_모른다(self):
         self.assertIsNone(scraper.kr_available({"platform": "indiegala", "external_id": "ig_1"}))
 
@@ -281,7 +273,9 @@ class 수집_때_확인한_값도_기억한다(unittest.TestCase):
         game = {"external_id": "cs_1_2", "platform": "cheapshark", "title": "Game"}
         with mock.patch.object(scraper, "_steam_kr_available", return_value=False):
             scraper._mark_cs_steam_kr(game, d)
-        self.assertEqual((game["kr_available"], game["steam_app_id"], game["kr_indicative"]), (False, 897450, True))
+        self.assertEqual((game["kr_available"], game["kr_indicative"]), (False, True))
+        # 알림 제외에 쓰지 않으므로 다시 조회하는 데 필요한 앱 번호는 남기지 않는다
+        self.assertNotIn("steam_app_id", game)
 
 
 if __name__ == "__main__":
