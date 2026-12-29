@@ -52,27 +52,6 @@ class Steam_한국_판매_여부(unittest.TestCase):
         self.assertEqual((calls[0]["appids"], calls[0]["cc"]), (7, "kr"))
 
 
-class 수집_때는_조회하지_않는다(unittest.TestCase):
-    def test_Steam과_GOG_수집은_한국_조회를_하지_않아_옵션이_꺼져_있어도_요청이_늘지_않는다(self):
-        detail = {"name": "Free G", "type": "game", "is_free": False,
-                  "price_overview": {"initial": 1999, "final": 0, "discount_percent": 100}}
-        product = {"id": "42", "title": "Some Game", "slug": "some_game", "productType": "game",
-                   "price": {"finalMoney": {"amount": "0.00"}, "baseMoney": {"amount": "9.99"}}}
-        with mock.patch.object(scraper, "_steam_kr_available") as steam_kr, \
-                mock.patch.object(scraper, "_gog_kr_available") as gog_kr, \
-                mock.patch.object(scraper, "_fetch_steam_search_appids", return_value=[7]), \
-                mock.patch.object(scraper, "_fetch_steam_featured_appids", return_value=[]), \
-                mock.patch.object(scraper, "_steam_appdetails", return_value=detail), \
-                mock.patch.object(scraper, "_cheapshark_metacritic_lookup", return_value=(0, "")), \
-                mock.patch.object(scraper, "_get", return_value=types.SimpleNamespace(json=lambda: {"products": [product]})):
-            steam = scraper.fetch_steam_free()[0]
-            gog = scraper.fetch_gog_free()[0]
-        steam_kr.assert_not_called()
-        gog_kr.assert_not_called()
-        self.assertNotIn("kr_available", steam)
-        self.assertNotIn("kr_available", gog)
-
-
 class 알림_때_한국_판매_여부(unittest.TestCase):
     def setUp(self):
         scraper._KR_LAST_KNOWN.clear()
@@ -167,11 +146,11 @@ class CheapShark_Epic_상점_항목(unittest.TestCase):
                 mock.patch.object(scraper, "_enrich_metacritic", side_effect=lambda items: items):
             return scraper.fetch_all()["cheapshark"]
 
-    def test_Epic이_한국_미출시로_판정한_제목은_Epic_상점_항목에도_같이_표시한다(self):
+    def test_Epic이_판정한_제목은_받을_수_있든_없든_Epic_상점_항목에도_같이_표시한다(self):
         epic = [{"external_id": "e1", "title": "Foo Game", "kr_available": False},
                 {"external_id": "e2", "title": "Bar", "kr_available": True}]
         items = self.collect(epic, [cs("cs_1_25", "foo game"), cs("cs_2_25", "Bar"), cs("cs_3_25", "Other")])
-        self.assertEqual([i.get("kr_available") for i in items], [False, None, None])
+        self.assertEqual([i.get("kr_available") for i in items], [False, True, None])
 
     def test_Epic_상점이_아닌_항목은_제목이_같아도_건드리지_않는다(self):
         epic = [{"external_id": "e1", "title": "Foo Game", "kr_available": False}]

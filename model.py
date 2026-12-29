@@ -57,6 +57,8 @@ class ModelFreeGameItem(ModelBase):
     # 채널별 알림 상태("discord,telegram"). notified는 모든 채널이 보냈거나 실패로 멈추면 True다.
     notify_sent = db.Column(db.String)
     notify_failed = db.Column(db.String)
+    # 한국에서 받을 수 있는지: True/False, 확인하지 못했으면 NULL(None). NULL이면 목록에 아무 표시도 하지 않는다.
+    kr_available = db.Column(db.Boolean)
 
     def __init__(self):
         now = datetime.now()
@@ -92,6 +94,7 @@ class ModelFreeGameItem(ModelBase):
             "genres": self.genres,
             "is_new": is_new,
             "notify_failed": failed_labels(self.notify_failed),
+            "kr_available": self.kr_available,
             "created_time": self.created_time.strftime("%Y-%m-%d %H:%M:%S") if self.created_time else "",
             "updated_time": self.updated_time.strftime("%Y-%m-%d %H:%M:%S") if self.updated_time else "",
         }
@@ -123,6 +126,9 @@ class ModelFreeGameItem(ModelBase):
         row.metacritic_score = int(data.get("metacritic_score") or 0)
         row.metacritic_url = str(data.get("metacritic_url") or "")
         row.genres_json = json.dumps(data.get("genres") or [], ensure_ascii=False)
+        # 이번 수집에서 확인하지 못했으면(None) 이전에 확인한 값을 지우지 않는다.
+        if data.get("kr_available") is not None:
+            row.kr_available = bool(data["kr_available"])
         row.updated_time = datetime.now()
         return row
 
@@ -153,6 +159,9 @@ class ModelFreeGameItem(ModelBase):
                         conn.execute(text(f"ALTER TABLE {cls.__tablename__} ADD COLUMN notify_sent VARCHAR DEFAULT ''"))
                     if "notify_failed" not in columns:
                         conn.execute(text(f"ALTER TABLE {cls.__tablename__} ADD COLUMN notify_failed VARCHAR DEFAULT ''"))
+                    if "kr_available" not in columns:
+                        # 기존 행은 '모름(NULL)'으로 두고 다음 수집에서 채운다.
+                        conn.execute(text(f"ALTER TABLE {cls.__tablename__} ADD COLUMN kr_available BOOLEAN"))
             except Exception:
                 P.logger.exception("ff_freegame schema migration failed")
 

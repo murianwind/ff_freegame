@@ -293,8 +293,21 @@ def fetch_cheapshark_deals(min_discount=75, max_pages=3):
             if key in seen:
                 continue
             seen.add(key)
-            results.append(_cs_deal(d))
+            game = _cs_deal(d)
+            _mark_cs_steam_kr(game, d)
+            results.append(game)
     return results
+
+
+def _mark_cs_steam_kr(game, d):
+    """Steam 앱 번호가 있는 Epic 상점이 아닌 항목은 Steam의 한국 판매 여부를 따른다(무료로 확인된 항목만 부른다).
+    Epic 상점 항목은 Epic 수집 결과를 따르므로(_copy_epic_kr_to_cheapshark) 여기서 조회하지 않는다."""
+    app_id = str(d.get("steamAppID") or "").strip()
+    if not app_id.isdigit() or int(app_id) <= 0 or is_cheapshark_epic_store(game):
+        return
+    kr = _steam_kr_available(int(app_id))
+    if kr is not None:
+        game["kr_available"] = kr
 
 
 def fetch_indiegala_deals(min_discount=30, max_pages=3):
@@ -532,7 +545,13 @@ def fetch_steam_free(max_detail_calls: int = 60) -> list:
             log.debug("Steam: skipping demo/trial: %s", title)
             return None
         game = _steam_game_dict(appid, detail)
-        return game if game and game.get("is_free_period") else None
+        if not (game and game.get("is_free_period")):
+            return None
+        # 무료로 확인된 게임만 한국 판매 여부를 조회한다(목록의 KO 표시와 알림 제외에 쓴다).
+        kr = _steam_kr_available(appid)
+        if kr is not None:
+            game["kr_available"] = kr
+        return game
 
     results = FetchResult(keep_ids={f"steam_{aid}" for aid in skipped})
     with ThreadPoolExecutor(max_workers=8) as executor:
@@ -687,7 +706,8 @@ def fetch_epic_free():
     kr_catalog = _fetch_epic_kr_catalog()
     for game in results:
         if kr_catalog is None:
-            game["kr_available"] = True
+            # 한국 목록을 받지 못했으면 모르는 것이다. KO를 붙이지 않고, 알림에서도 빼지 않는다.
+            continue
         else:
             kr_ids, kr_titles = kr_catalog
             game["kr_available"] = (
@@ -723,20 +743,47 @@ def _gog_kr_available(product_id, title):
         return None
 
 
+def _gog_free_products(country):
+    data = _get(_GOG_CATALOG_URL, params={
+        "limit": 48,
+        "filters": "priceRange:free,0-0",
+        "order": "desc:score",
+        "productType": "in:game",
+        "countryCode": country,
+        "locale": "en-US",
+    }).json()
+    return _require_list(data.get("products") if isinstance(data, dict) else None, "GOG products")
+
+
+def _mark_gog_kr(games):
+    """한국 기준 무료 목록을 한 번만 받아, 거기 있는 게임은 받을 수 있다고 표시한다.
+    목록에 없는 게임만 제목 검색으로 확인한다(없는 게임은 전체 카탈로그의 1% 안팎이라 요청이 거의 늘지 않는다).
+    한국 목록을 받지 못하면 모르는 것으로 두고 추가 검색도 하지 않는다."""
+    try:
+        kr_ids = {str(p.get("id")) for p in _gog_free_products("KR") if isinstance(p, dict)}
+    except Exception as e:
+        log.warning("GOG KR free list unavailable(한국 판매 여부 확인 생략): %s", e)
+        return
+    for game in games:
+        product_id = game.get("_product_id")
+        if not product_id:
+            continue
+        if product_id in kr_ids:
+            game["kr_available"] = True
+            continue
+        kr = _gog_kr_available(product_id, game.get("title") or "")
+        if kr is not None:
+            game["kr_available"] = kr
+
+
 def fetch_gog_free():
     try:
-        data = _get(_GOG_CATALOG_URL, params={
-            "limit": 48,
-            "filters": "priceRange:free,0-0",
-            "order": "desc:score",
-            "productType": "in:game",
-            "countryCode": "US",
-            "locale": "en-US",
-        }).json()
+        products = _gog_free_products("US")
+    except FetchError:
+        raise
     except Exception as e:
         log.warning("GOG fetch failed: %s", e)
         raise FetchError("GOG fetch failed") from e
-    products = _require_list(data.get("products") if isinstance(data, dict) else None, "GOG products")
     results = []
     for p in products:
         title = (p.get("title") or "").strip()
@@ -752,7 +799,7 @@ def fetch_gog_free():
         if curr > 0.0:
             continue
         slug = p.get("slug", "")
-        results.append({
+        game = {
             "external_id": f"gog_{p.get('id', slug)}",
             "platform": "gog",
             "title": title,
@@ -766,7 +813,12 @@ def fetch_gog_free():
             "genres": [g.get("name", "") for g in (p.get("genres") or [])],
             "rating": float(p.get("reviewsRating") or 0),
             "rating_count": int(p.get("reviewsCount") or 0),
-        })
+        }
+        results.append(game)
+        game["_product_id"] = str(p.get("id") or "")
+    _mark_gog_kr(results)
+    for game in results:
+        game.pop("_product_id", None)
     return results
 
 
@@ -889,12 +941,16 @@ def kr_available(game):
 
 
 def _copy_epic_kr_to_cheapshark(data):
-    """CheapShark의 Epic 상점 항목은 같은 제목의 Epic 수집 결과가 한국 미출시면 똑같이 표시한다.
-    Epic 수집이 실패했거나 제목이 같지 않으면 아무것도 하지 않는다(알림에서 빠지지 않는다)."""
-    blocked = {title_key(g) for g in data.get("epic") or [] if g.get("kr_available") is False} - {""}
+    """CheapShark의 Epic 상점 항목은 같은 제목의 Epic 수집 결과가 있으면 한국 판매 여부(True/False)를 똑같이 표시한다.
+    Epic 수집이 꺼졌거나 실패했거나 제목이 같지 않으면 아무것도 하지 않는다(KO를 붙이지도, 알림에서 빼지도 않는다)."""
+    verdict = {}
+    for g in data.get("epic") or []:
+        if g.get("kr_available") is not None and title_key(g):
+            # 같은 제목이 둘이면 받을 수 없다는 쪽을 따른다(오탐으로 KO를 붙이지 않는다).
+            verdict[title_key(g)] = g["kr_available"] and verdict.get(title_key(g), True)
     for game in data.get("cheapshark") or []:
-        if is_cheapshark_epic_store(game) and title_key(game) in blocked:
-            game["kr_available"] = False
+        if is_cheapshark_epic_store(game) and title_key(game) in verdict:
+            game["kr_available"] = verdict[title_key(game)]
 
 
 def fetch_all(enabled_sources=None):
