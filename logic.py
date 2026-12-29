@@ -190,6 +190,7 @@ def _post_messages(label, post, messages):
 
 
 DISCORD_INTRO_LIMIT = 200
+DISCORD_EMBEDS_TOTAL_LIMIT = 5800  # 디스코드 한도는 6000자이고 여유를 둔다
 DISCORD_EMBED_TITLE_LIMIT = 256
 
 
@@ -208,15 +209,24 @@ def _free_end_text(game):
     return f"<t:{int(free_end.timestamp())}:f>까지"
 
 
+_DISCORD_MARKDOWN_CHARS = "\\[]*_~|`#>"
+
+
 def _discord_intro(game):
-    """스토어가 주는 짧은 게임 소개. 줄바꿈과 겹친 공백을 정리하고 길면 자른다. 없으면 빈 문자열."""
+    """스토어가 주는 짧은 게임 소개. 줄바꿈과 겹친 공백을 정리하고, 마크다운으로 읽히지 않게 이스케이프한 뒤 길면 자른다.
+    외부 글이라 `[글자](주소)` 같은 숨김 링크나 서식이 먹지 않게 해야 한다. 없으면 빈 문자열."""
     text = " ".join(html.unescape(str(game.get("description") or "")).split())
+    text = "".join("\\" + ch if ch in _DISCORD_MARKDOWN_CHARS else ch for ch in text)
     if len(text) > DISCORD_INTRO_LIMIT:
-        text = text[:DISCORD_INTRO_LIMIT - 1].rstrip() + "…"
+        text = text[:DISCORD_INTRO_LIMIT - 1]
+        # 자른 자리가 이스케이프 한가운데면(역슬래시 홀수 개로 끝남) 그 역슬래시를 뺀다.
+        if (len(text) - len(text.rstrip("\\"))) % 2:
+            text = text[:-1]
+        text = text.rstrip() + "…"
     return text
 
 
-def _discord_embed(game, used_urls):
+def _discord_embed(game, used_urls, with_intro=True):
     """게임 하나를 임베드 카드로 만든다. 제목이 스토어 링크이므로 본문에 주소를 따로 쓰지 않는다.
 
     같은 메시지에서 이미 쓴 주소(used_urls)는 제목 링크로 걸지 않고 설명에 적는다. 디스코드가 같은 주소의 카드를 하나로 합칠 수 있다.
@@ -232,7 +242,7 @@ def _discord_embed(game, used_urls):
         _free_end_text(game),
     ]
     embed = {"title": title, "description": " · ".join(part for part in details if part)}
-    intro = _discord_intro(game)
+    intro = _discord_intro(game) if with_intro else ""
     if intro:
         embed["description"] = f"{embed['description']}\n{intro}"
     url = _http_url(game.get("store_url"))
@@ -248,9 +258,18 @@ def _discord_embed(game, used_urls):
     return embed
 
 
+def _embeds_length(embeds):
+    return sum(len(e.get("title", "")) + len(e.get("description", "")) for e in embeds)
+
+
 def _discord_embeds(batch):
     used_urls = set()
-    return [_discord_embed(game, used_urls) for game in batch]
+    embeds = [_discord_embed(game, used_urls) for game in batch]
+    if _embeds_length(embeds) > DISCORD_EMBEDS_TOTAL_LIMIT:
+        # 한 메시지의 임베드 글자 합계 한도를 넘으면 소개를 빼고 보낸다.
+        used_urls = set()
+        embeds = [_discord_embed(game, used_urls, with_intro=False) for game in batch]
+    return embeds
 
 
 def _discord_send(webhook_url, games):

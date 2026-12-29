@@ -120,6 +120,27 @@ class Discord_게임별_임베드(base.알림_환경):
         embed = self.first_embed(description="Fight &amp; survive &quot;now&quot;")
         self.assertEqual(embed["description"], 'Epic\nFight & survive "now"')
 
+    def test_소개의_마크다운_문자는_그대로_보이도록_이스케이프한다(self):
+        embed = self.first_embed(description="[무료](https://evil.example) *굵게* _기울임_ ||가림|| `코드` # 제목 > 인용 ~~취소~~ a\\b")
+        intro = embed["description"].split("\n", 1)[1]
+        self.assertEqual(intro, "\\[무료\\](https://evil.example) \\*굵게\\* \\_기울임\\_ \\|\\|가림\\|\\| \\`코드\\` \\# 제목 \\> 인용 \\~\\~취소\\~\\~ a\\\\b")
+
+    def test_이스케이프해도_소개_길이는_한도를_넘지_않고_이스케이프가_끊기지_않는다(self):
+        intro = self.first_embed(description="*" * 500)["description"].split("\n", 1)[1]
+        self.assertLessEqual(len(intro), logic.DISCORD_INTRO_LIMIT)
+        body = intro[:-1]
+        self.assertEqual(len(body) - len(body.rstrip("\\")) , 0)
+        self.assertEqual(body.replace("\\*", ""), "")
+
+    def test_긴_제목과_긴_소개_열_개도_임베드_합계가_6000자를_넘지_않는다(self):
+        items = [base.game(f"g{i}", title="T" * 400, platform="epic") for i in range(10)]
+        for item in items:
+            item.update(description="*" * 500, store_url="https://store.example/" + "p" * 100)
+        self.notify(items)
+        embeds = self.poster.posts[0][1]["embeds"]
+        total = sum(len(e["title"]) + len(e.get("description", "")) for e in embeds)
+        self.assertLessEqual(total, 6000)
+
     def test_게임_소개가_없으면_정보_줄만_쓴다(self):
         self.assertEqual(self.first_embed(description="")["description"], "Epic")
 
