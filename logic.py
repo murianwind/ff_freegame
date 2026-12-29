@@ -372,7 +372,8 @@ def _split_epic_duplicates(targets, peers):
     for game in targets:
         key = epic_match.title_key(game)
         if game.get("platform") == "cheapshark" and epic_match.is_cheapshark_epic_store(game):
-            duplicate = key in epic_titles
+            # 일부 채널에만 보낸 항목은 남은 채널에 보내야 하므로 뺀 것으로 처리하지 않는다(이미 보낸 채널은 건너뛴다).
+            duplicate = key in epic_titles and key not in sent_cs_titles
         else:
             duplicate = game.get("platform") == "epic" and key in sent_cs_titles
         (duplicates if duplicate else kept).append(game)

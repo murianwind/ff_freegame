@@ -115,6 +115,17 @@ class 수집_결과_밖의_저장된_항목도_비교한다(base.알림_환경):
         self.notify([epic("e1", "Only Epic")])
         self.assertEqual(self.titles(), ["🆕 Only Epic"])
 
+    def test_일부_채널에만_보낸_CheapShark는_재시작_뒤에도_남은_채널에_보내고_Epic은_뺀다(self):
+        # Discord만 성공하고 Telegram은 실패한 뒤 재시작했고, 다음 수집에 같은 제목의 Epic이 함께 온다.
+        self.settings.values["notify_telegram_bot_token"] = base.BOT_TOKEN
+        self.store.sent[("cheapshark", "cs_1_25")] = {"discord"}
+        self.store.peers = [stored("cheapshark", "cs_1_25", "The Survivalists", notified=False, sent=True)]
+        with mock.patch.object(base.logic, "_retry_queue", base.notifier.RetryQueue(timer_factory=base.Timers())):
+            self.notify([epic("e1", "The Survivalists"), cheapshark("cs_1_25", "The Survivalists")])
+        self.assertEqual([ch for ch, _ in self.poster.posts], ["telegram"])
+        self.assertIn("e1", self.store.notified)
+        self.assertIn("cs_1_25", self.store.notified)
+
 
 class 같은_게임_판단_규칙은_한곳에_있다(unittest.TestCase):
     def test_한국_미출시_표시도_알림_중복_제거와_같은_제목_규칙을_쓴다(self):
