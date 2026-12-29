@@ -355,29 +355,26 @@ def _is_kr_unavailable(game):
     return scraper.kr_available(game) is False
 
 
-def _already_notified(game):
-    """저장된 행은 notified, 이번 수집 항목은 is_new로 알림 여부를 안다."""
-    return bool(game.get("notified")) or ("is_new" in game and not game.get("is_new"))
-
-
 def _split_epic_duplicates(targets, peers):
     """알릴 게임에서 같은 게임의 중복 알림을 따로 뺀다. peers는 이번 수집 항목과 저장된 행을 합친 비교 대상이다.
 
     - CheapShark의 Epic 상점 항목은 같은 제목의 Epic 항목이 있으면 뺀다(Epic이 이미 알려졌거나 이번 수집이
       실패해 저장된 행만 남은 경우도 포함). Epic 수집을 끄면 행이 지워져 비교 대상이 없으므로 그대로 알린다.
-    - Epic 항목은 같은 제목의 CheapShark Epic 상점 항목을 이미 알렸다면 뺀다(CheapShark가 먼저 올라온 경우).
+    - Epic 항목은 같은 제목의 CheapShark Epic 상점 항목을 이미 실제로 보냈다면 뺀다(CheapShark가 먼저 올라온 경우).
+      "실제로 보냄"은 저장된 행의 sent(notify_sent가 비어 있지 않음)로만 본다. 중복이라 뺀 항목은 notified만
+      True라서, 그것으로 판단하면 Epic 발송이 실패한 뒤 재시작했을 때 두 알림이 모두 사라진다.
     """
     epic_titles = {epic_match.title_key(g) for g in peers if g.get("platform") == "epic"} - {""}
-    notified_cs_titles = {epic_match.title_key(g) for g in peers
-                          if epic_match.is_cheapshark_epic_store(g) and g.get("platform") == "cheapshark"
-                          and _already_notified(g)} - {""}
+    sent_cs_titles = {epic_match.title_key(g) for g in peers
+                      if g.get("platform") == "cheapshark" and epic_match.is_cheapshark_epic_store(g)
+                      and g.get("sent")} - {""}
     kept, duplicates = [], []
     for game in targets:
         key = epic_match.title_key(game)
         if game.get("platform") == "cheapshark" and epic_match.is_cheapshark_epic_store(game):
             duplicate = key in epic_titles
         else:
-            duplicate = game.get("platform") == "epic" and key in notified_cs_titles
+            duplicate = game.get("platform") == "epic" and key in sent_cs_titles
         (duplicates if duplicate else kept).append(game)
     return kept, duplicates
 

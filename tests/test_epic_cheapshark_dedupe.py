@@ -1,5 +1,6 @@
 """BDD 스타일 검증: Epic과 CheapShark(Epic 상점 항목)에 같은 게임이 올라오면 알림은 한 번만 보낸다. 목록은 그대로 둔다."""
 import unittest
+from unittest import mock
 
 import test_notify_retry as base
 from _stubs import load_scraper
@@ -57,8 +58,9 @@ class 같은_게임은_한_번만_알린다(base.알림_환경):
         self.assertEqual(sorted(self.titles()), ["🆕 Same Title", "🆕 Same Title"])
 
 
-def stored(platform, ext, title, notified=True):
-    return {"platform": platform, "external_id": ext, "title": title, "notified": notified}
+def stored(platform, ext, title, notified=True, sent=True):
+    """저장된 행. sent는 실제로 한 채널 이상에 보냈는지(notify_sent가 비어 있지 않은지)다."""
+    return {"platform": platform, "external_id": ext, "title": title, "notified": notified, "sent": sent}
 
 
 class 수집_결과_밖의_저장된_항목도_비교한다(base.알림_환경):
@@ -81,9 +83,27 @@ class 수집_결과_밖의_저장된_항목도_비교한다(base.알림_환경):
         self.assertEqual(self.titles(), [])
         self.assertIn("e1", self.store.notified)
 
-    def test_아직_알리지_않은_저장된_CheapShark_항목은_Epic을_막지_않는다(self):
+    def test_일부_채널에만_보낸_저장된_CheapShark_항목도_먼저_알린_것으로_본다(self):
         self.store.peers = [stored("cheapshark", "cs_1_25", "The Survivalists", notified=False)]
         self.notify([epic("e1", "The Survivalists")])
+        self.assertEqual(self.titles(), [])
+
+    def test_보낸_적_없는_저장된_CheapShark_항목은_Epic을_막지_않는다(self):
+        # 중복이라 알림에서 뺀 항목이나 알림을 꺼 둔 동안 저장된 항목은 notified만 True다.
+        self.store.peers = [stored("cheapshark", "cs_1_25", "The Survivalists", notified=True, sent=False)]
+        self.notify([epic("e1", "The Survivalists")])
+        self.assertEqual(self.titles(), ["🆕 The Survivalists"])
+
+    def test_Epic_발송이_실패한_뒤_재시작해도_다음_수집이_Epic을_다시_보낸다(self):
+        # 첫 수집: 함께 새로 와서 CheapShark는 중복으로 빠지고(notified만 True) Epic 발송은 실패한다.
+        self.poster.fail = {"discord"}
+        self.notify([epic("e1", "The Survivalists"), cheapshark("cs_1_25", "The Survivalists")])
+        # 재시작으로 재시도 대기열이 사라진 뒤 다음 수집
+        self.store.peers = [stored("cheapshark", "cs_1_25", "The Survivalists", notified=True, sent=False)]
+        self.poster.fail = set()
+        self.poster.posts.clear()
+        with mock.patch.object(base.logic, "_retry_queue", base.notifier.RetryQueue(timer_factory=base.Timers())):
+            self.notify([epic("e1", "The Survivalists")])
         self.assertEqual(self.titles(), ["🆕 The Survivalists"])
 
     def test_Epic_상점이_아닌_저장된_CheapShark_항목은_Epic을_막지_않는다(self):

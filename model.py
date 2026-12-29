@@ -234,11 +234,12 @@ class ModelFreeGameItem(ModelBase):
 
     @classmethod
     def epic_store_peers(cls):
-        """같은 게임인지 비교할 저장된 행: Epic과 CheapShark(Epic 상점 포함). 알림 상태를 함께 돌려준다."""
+        """같은 게임인지 비교할 저장된 행: Epic과 CheapShark(Epic 상점 포함). 알림 상태(notified)와 실제로 보낸 적이 있는지(sent)를 함께 돌려준다."""
         with F.app.app_context():
-            rows = F.db.session.query(cls.platform, cls.external_id, cls.title, cls.notified).filter(
+            rows = F.db.session.query(cls.platform, cls.external_id, cls.title, cls.notified, cls.notify_sent).filter(
                 cls.platform.in_(("epic", "cheapshark"))).all()
-        return [{"platform": p, "external_id": e, "title": t, "notified": bool(n)} for p, e, t, n in rows]
+        return [{"platform": p, "external_id": e, "title": t, "notified": bool(n), "sent": bool(split_channels(s))}
+                for p, e, t, n, s in rows]
 
     @classmethod
     def _find(cls, item):
